@@ -233,6 +233,16 @@ class ZRender {
         });
     }
 
+    /** Wait for the current drawable DOM labels, independent of animation completion. */
+    whenHTMLTextReady(timeout = 2500): Promise<boolean> {
+        if (this._disposed) {
+            return Promise.resolve(false);
+        }
+        this.flush();
+        return this.painter.whenHTMLTextReady
+            ? this.painter.whenHTMLTextReady(timeout) : Promise.resolve(true);
+    }
+
     private _refresh(opt: {
         animUpdate: boolean;
         refresh: CanvasPainterRefreshOpt['refresh']; // work for only CanvasPainter

@@ -23,6 +23,7 @@ export interface PainterBase {
     resize(width?: number | string, height?: number | string): void
     refresh(opt?: CanvasPainterRefreshOpt | NullUndefined): void
     clear(): void
+    whenHTMLTextReady?(timeout?: number): Promise<boolean>
 
     // must be given if ssr is true.
     renderToString?(): string;

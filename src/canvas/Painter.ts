@@ -3,6 +3,7 @@ import * as util from '../core/util';
 import Layer, { isIncrementalLayer, LayerConfig, LayerDrawCursor } from './Layer';
 import requestAnimationFrame from '../animation/requestAnimationFrame';
 import env from '../core/env';
+import HTMLTextManager from './HTMLTextManager';
 import Displayable from '../graphic/Displayable';
 import {
     IncrementalIdCompat, NullUndefined, WXCanvasRenderingContext,
@@ -208,6 +209,12 @@ interface CanvasPainterInternal {
 }
 
 export default class CanvasPainter implements PainterBase {
+    private _htmlText = new HTMLTextManager();
+
+    whenHTMLTextReady(timeout = 2500) {
+        return this._htmlText.whenReady(timeout);
+    }
+
 
     type = 'canvas'
 
@@ -375,11 +382,13 @@ export default class CanvasPainter implements PainterBase {
         }
 
         const list = this.storage.getDisplayList(true);
+        this._htmlText.sync(list, this._width, this._height);
         this._updateLayerStatus(list, opt.paintAll);
 
         this._redrawId = Math.random();
         const prevList = this._prevDisplayList;
         this._paintList(list, prevList, this._redrawId);
+        this._htmlText.settle();
 
         // Paint custom layers
         const bgColor = this._backgroundColor;
@@ -630,6 +639,7 @@ export default class CanvasPainter implements PainterBase {
             prevEl: null,
             viewWidth: this._width,
             viewHeight: this._height,
+            htmlText: this._htmlText,
             beforeBrushParam: {contentRetained}
         };
         const ctx = layer.ctx;
@@ -1147,6 +1157,7 @@ export default class CanvasPainter implements PainterBase {
     }
 
     clear() {
+        this._htmlText.clear();
         eachLayer(this._i, function (layer) {
             layer.clear();
             resetLayerDrawCursors(layer);
@@ -1266,6 +1277,7 @@ export default class CanvasPainter implements PainterBase {
     }
 
     dispose() {
+        this._htmlText.clear();
         this.root.innerHTML = '';
 
         this.root =
@@ -1292,7 +1304,9 @@ export default class CanvasPainter implements PainterBase {
 
         const ctx = imageLayer.ctx;
 
-        if (opts.pixelRatio <= this.dpr) {
+        // A drawable cannot be replayed into the offscreen export canvas.
+        // Composite existing layers at their source resolution instead.
+        if (opts.pixelRatio <= this.dpr || this._htmlText.isActive()) {
             this.refresh();
 
             const width = imageLayer.dom.width;

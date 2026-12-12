@@ -9,6 +9,7 @@ import {
     parseRichText, parsePlainText, CalcInnerTextOverflowAreaOut, calcInnerTextOverflowArea,
     tSpanCreateBoundingRect2,
 } from './helper/parseText';
+import HTMLText, { HTMLTextStyleProps, supportsHTMLText } from './HTMLText';
 import TSpan, { TSpanStyleProps } from './TSpan';
 import { retrieve2, each, normalizeCssArray, trim, retrieve3, extend, keys, defaults } from '../core/util';
 import { adjustTextX, adjustTextY } from '../contain/text';
@@ -151,6 +152,7 @@ export interface TextStylePropsPart {
     shadowOffsetY?: number
 }
 export interface TextStyleProps extends TextStylePropsPart {
+    html?: HTMLElement
 
     text?: string
 
@@ -386,9 +388,27 @@ class ZRText extends Displayable<TextProps> implements GroupLike {
         this._childCursor = 0;
 
         normalizeTextStyle(this.style);
-        this.style.rich
-            ? this._updateRichTexts()
-            : this._updatePlainTexts();
+        const style = this.style;
+        if (style.html && supportsHTMLText() && (!this.__zr || this.__zr.painter.getType() === 'canvas')) {
+            const child = this._getOrCreateChild(HTMLText) as HTMLText;
+            const align = style.align || this._defaultStyle.align || 'left';
+            const verticalAlign = style.verticalAlign || this._defaultStyle.verticalAlign || 'top';
+            this.isTruncated = false;
+            child.useStyle({
+                html: style.html, width: style.width, height: style.height,
+                x: style.x || 0, y: style.y || 0, align, verticalAlign,
+                text: getStyleText(style), font: style.font || DEFAULT_FONT,
+                textAlign: align, textBaseline: verticalAlign,
+                fill: style.fill || this._defaultStyle.fill || '#000',
+                opacity: style.opacity
+            } as HTMLTextStyleProps);
+        }
+        else if (style.rich) {
+            this._updateRichTexts();
+        }
+        else {
+            this._updatePlainTexts();
+        }
 
         this._children.length = this._childCursor;
 
@@ -506,7 +526,7 @@ class ZRText extends Displayable<TextProps> implements GroupLike {
     private _getOrCreateChild(Ctor: {new(): Rect}): Rect
     private _getOrCreateChild(Ctor: {new(): TSpan | Rect | ZRImage}): TSpan | Rect | ZRImage {
         let child = this._children[this._childCursor];
-        if (!child || !(child instanceof Ctor)) {
+        if (!child || child.constructor !== Ctor) {
             child = new Ctor();
         }
         this._children[this._childCursor++] = child;

@@ -1,7 +1,23 @@
+/* global Set */
+import { hasOwn } from '../core/util';
+import type Layer from './Layer';
+import { REDRAW_BIT } from '../graphic/constants';
 import HTMLText from '../graphic/HTMLText';
 import Displayable from '../graphic/Displayable';
 
+interface Tile {
+    image: HTMLCanvasElement
+    x: number
+    y: number
+    width: number
+    height: number
+}
+
 interface Entry {
+    baseX?: number
+    baseY?: number
+    tile?: Tile
+    frame?: number
     el: HTMLText
     node: HTMLElement
     box: HTMLElement
@@ -18,19 +34,34 @@ interface Entry {
  * canvas that laid out the node, inside the ordinary sorted brush pass.
  */
 export default class HTMLTextManager {
+    private _frame = 0;
+    private _pending: HTMLCanvasElement[] = [];
     private _entries: {[id: number]: Entry} = {};
     private _layers: HTMLCanvasElement[] = [];
     private _owned: HTMLCanvasElement[] = [];
     private _waiters: ((success: boolean) => void)[] = [];
 
+    constructor(private _interactive = true) {}
+
     private _onPaint = (event: Event) => {
         const changed: HTMLElement[] = (event as any).changedElements;
+        // A single paint can invalidate every label. Avoid a quadratic membership scan.
+        const changedSet = changed && new Set(changed);
         let dirty: HTMLText;
         for (const id in this._entries) {
+            if (!hasOwn(this._entries, id)) {
+                continue;
+            }
             const item = this._entries[id];
             // A paint already queued by a previous layer may fire after a node
             // is mounted, before that node has its own cached paint record.
-            if (item.canvas === event.target && (!changed || changed.indexOf(item.box) >= 0)) {
+            if (item.canvas === event.target && (!changedSet || changedSet.has(item.box))) {
+                // Dynamic CSS updates get a live draw, without rebuilding the whole atlas on hover.
+                item.tile = null;
+                item.painted = false;
+                if (!item.ready && this._pending.indexOf(item.canvas) < 0) {
+                    this._pending.push(item.canvas);
+                }
                 item.ready = true;
                 item.failed = false;
                 item.el.markRedraw();
@@ -61,17 +92,23 @@ export default class HTMLTextManager {
         if (!this.isActive()) {
             return;
         }
-        const live: {[id: number]: boolean} = {};
+        const frame = ++this._frame;
         for (let i = 0; i < list.length; i++) {
             const el = list[i];
-            if (el instanceof HTMLText && el.shouldBePainted(width, height, true, true)) {
-                live[el.id] = true;
+            if (el instanceof HTMLText) {
+                const entry = this._entries[el.id];
+                if (entry && el.shouldBePainted(width, height, true, true)) {
+                    entry.frame = frame;
+                }
             }
         }
         const used: HTMLCanvasElement[] = [];
         for (const id in this._entries) {
+            if (!hasOwn(this._entries, id)) {
+                continue;
+            }
             const item = this._entries[id];
-            if (!live[id] || item.el.style.html !== item.node) {
+            if (item.frame !== frame || item.el.style.html !== item.node) {
                 this._remove(item);
             }
             else if (used.indexOf(item.canvas) < 0) {
@@ -82,6 +119,10 @@ export default class HTMLTextManager {
             const layer = this._layers[i];
             if (used.indexOf(layer) < 0) {
                 layer.removeEventListener('paint', this._onPaint);
+                const pending = this._pending.indexOf(layer);
+                if (pending >= 0) {
+                    this._pending.splice(pending, 1);
+                }
                 const idx = this._owned.indexOf(layer);
                 if (idx >= 0) {
                     this._owned.splice(idx, 1);
@@ -90,6 +131,114 @@ export default class HTMLTextManager {
             }
         }
         this._layers = used;
+    }
+
+    // A common pan can move all pixels and DOM hit targets together. Fall back
+    // to brushing if a new pixel would have to come from outside the bitmap.
+    translate(layer: Layer, list: Displayable[], prev: Displayable[], start: number, end: number) {
+        let dx: number;
+        let dy: number;
+        for (let i = start; i < end; i++) {
+            const el = list[i];
+            const item = this._entries[el.id];
+            const m = el.transform;
+            if (el !== prev[i] || !item || item.canvas !== layer.dom || !item.painted
+                || item.baseX == null || (el.__dirty & ~REDRAW_BIT) || (el.__clipPaths && el.__clipPaths.length)
+                || (m && (m[0] !== 1 || m[1] || m[2] || m[3] !== 1))) {
+                return false;
+            }
+            const x = (m ? m[4] : 0) - item.baseX;
+            const y = (m ? m[5] : 0) - item.baseY;
+            if (i === start) {
+                dx = x;
+                dy = y;
+            }
+            else if (Math.abs(dx - x) > 1e-6 || Math.abs(dy - y) > 1e-6) {
+                return false;
+            }
+        }
+        layer.translateHTML(dx, dy);
+        for (let i = start; i < end; i++) {
+            list[i].__dirty &= ~REDRAW_BIT;
+        }
+        return true;
+    }
+
+    /**
+     * Element paint records belong to their original canvas. Use the isolated
+     * layer as scratch space just before a full clear, then copy the packed
+     * pixels once. Group opacity is applied at blit time, never baked in twice.
+     * A tile that cannot fit or be captured keeps the native drawing path.
+     */
+    prepareAtlas(ctx: CanvasRenderingContext2D, list: Displayable[], start: number, end: number, dpr: number) {
+        const canvas = ctx.canvas;
+        const index = this._pending.indexOf(canvas);
+        if (index < 0) {
+            return false;
+        }
+        this._pending.splice(index, 1);
+        if ((this._interactive && typeof (canvas as any).updateElementGeometry !== 'function')
+            || !canvas.width || !canvas.height || canvas.width * canvas.height > 4096 * 4096) {
+            return false;
+        }
+        const image = canvas.ownerDocument.createElement('canvas');
+        image.width = canvas.width;
+        image.height = canvas.height;
+        const dest = image.getContext('2d', {willReadFrequently: true} as CanvasRenderingContext2DSettings);
+        if (!dest) {
+            return false;
+        }
+        let x = 0;
+        let y = 0;
+        let rowHeight = 0;
+        ctx.save();
+        try {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.globalAlpha = 1;
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            for (let i = start; i < end; i++) {
+                const item = this._entries[list[i].id];
+                if (!item || item.canvas !== canvas || !item.ready) {
+                    continue;
+                }
+                item.tile = null;
+                const width = Math.ceil(item.width * dpr);
+                const height = Math.ceil(item.height * dpr);
+                if (width > image.width || height > image.height || !width || !height) {
+                    continue;
+                }
+                if (x + width > image.width) {
+                    y += rowHeight;
+                    rowHeight = x = 0;
+                }
+                if (y + height > image.height) {
+                    continue;
+                }
+                try {
+                    (ctx as any).drawElementImage(item.box, x, y, width, height, {preserveElementGeometry: true});
+                    item.tile = {image, x, y, width, height};
+                }
+                catch (err) {
+                    // Retry in the normal brush pass, which also handles text fallback.
+                }
+                x += width;
+                rowHeight = Math.max(rowHeight, height);
+            }
+            dest.drawImage(canvas, 0, 0);
+        }
+        catch (err) {
+            for (let i = start; i < end; i++) {
+                const item = this._entries[list[i].id];
+                if (item) {
+                    item.tile = null;
+                }
+            }
+        }
+        finally {
+            ctx.restore();
+        }
+        return true;
     }
 
     draw(ctx: CanvasRenderingContext2D, el: HTMLText): boolean {
@@ -124,6 +273,14 @@ export default class HTMLTextManager {
             box.setAttribute('drawable', '');
             box.style.cssText = 'position:absolute;left:0;top:0;display:grid;padding:0;margin:0;'
                 + 'border:0;box-sizing:border-box;overflow:hidden;user-select:text';
+            if (!this._interactive) {
+                // Untracked geometry must never leave a focusable or clickable stale target.
+                box.setAttribute('inert', '');
+                box.style.pointerEvents = 'none';
+            }
+            else if (canvas.hasAttribute('data-zr-html-layer')) {
+                box.style.pointerEvents = 'auto';
+            }
             box.appendChild(node);
             item = this._entries[el.id] = {el, canvas, box, node, ready: false, painted: false, failed: false};
             canvas.appendChild(box);
@@ -135,6 +292,7 @@ export default class HTMLTextManager {
             item.height = rect.height;
             box.style.width = rect.width + 'px';
             box.style.height = rect.height + 'px';
+            item.tile = null;
             item.ready = item.painted = false;
             if ((canvas as any).requestPaint) {
                 (canvas as any).requestPaint();
@@ -142,6 +300,37 @@ export default class HTMLTextManager {
         }
         if (!item.ready) {
             return false;
+        }
+        const tile = item.tile;
+        const m = el.transform;
+        const dpr = (ctx as any).dpr || 1;
+        const tx = m ? m[4] : 0;
+        const ty = m ? m[5] : 0;
+        const left = tx + rect.x;
+        const top = ty + rect.y;
+        const simple = (!m || (m[0] === 1 && !m[1] && !m[2] && m[3] === 1))
+            && !(el.__clipPaths && el.__clipPaths.length);
+        item.baseX = simple && left >= 0 && top >= 0 && (left + rect.width) * dpr <= canvas.width
+            && (top + rect.height) * dpr <= canvas.height ? tx : null;
+        item.baseY = ty;
+        // Keep rotated, scaled and clipped DOM on the native path.
+        if (tile && simple) {
+            try {
+                if (this._interactive) {
+                    // DOM geometry is specified in CSS pixels even on high-DPI canvases.
+                    (canvas as any).updateElementGeometry(box, {
+                        canvasTransform: {e: left, f: top},
+                        preserveHitTestOrder: true
+                    });
+                }
+                ctx.drawImage(tile.image, tile.x, tile.y, tile.width, tile.height,
+                    rect.x, rect.y, rect.width, rect.height);
+                item.painted = true;
+                return true;
+            }
+            catch (err) {
+                item.tile = null;
+            }
         }
         try {
             (ctx as any).drawElementImage(box, rect.x, rect.y, rect.width, rect.height);
@@ -160,6 +349,9 @@ export default class HTMLTextManager {
         }
         let ok = true;
         for (const id in this._entries) {
+            if (!hasOwn(this._entries, id)) {
+                continue;
+            }
             const item = this._entries[id];
             if (item.failed) {
                 ok = false;

@@ -524,6 +524,16 @@ export interface ZRenderInitOpt {
     width?: number | string // 10, 10px, 'auto'
     height?: number | string
     useDirtyRect?: boolean
+    /** Canvas only. Optimizations only apply to a contiguous run of topmost HTML labels. */
+    htmlText?: {
+        separateLayer?: boolean
+        /** Request the Canvas readback hint on the label layer only. */
+        willReadFrequently?: boolean
+        /** Reuse a translated layer, optionally also caching individual tiles at the layer DPR. */
+        cache?: 'layer' | 'bitmap'
+        /** Set false for visual-only HTML. Disables DOM selection, input and focus. */
+        interactive?: boolean
+    }
     useCoarsePointer?: 'auto' | boolean
     pointerSize?: number
     ssr?: boolean   // If enable ssr mode.

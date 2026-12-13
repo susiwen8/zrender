@@ -3,7 +3,14 @@
 <title>ZRender HTMLText tests</title>
 <div id="view" style="width:480px;height:270px"></div>
 <pre id="log"></pre>
+<script>
+// Simulate an older Canvas 2D implementation before the library performs its feature probe.
+if (new URLSearchParams(location.search).has('fallback')) {
+    Object.defineProperty(CanvasRenderingContext2D.prototype, 'drawElementImage', {value: undefined});
+}
+</script>
 <script src="./zrender.js"></script>
+<script src="./regression.js"></script>
 <script>
 const report = document.getElementById('log');
 function check(ok, name) {
@@ -22,7 +29,10 @@ async function test() {
     zr.add(label);
     check(await zr.whenHTMLTextReady(), 'ready');
     if (!zrender.supportsHTMLText()) {
-        check(!root.querySelector('[drawable]'), 'unsupported fallback');
+        const canvas = root.querySelector('canvas');
+        const rgba = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        check(!root.querySelector('[drawable]') && !node.isConnected && rgba.some(v => v !== 0),
+            'unsupported fallback');
         zr.dispose();
         return;
     }
@@ -54,5 +64,18 @@ async function test() {
     zr.dispose();
     check(!(await waiting) && !next.isConnected, 'dispose during paint');
 }
-test().then(()=>report.textContent+='DONE').catch(e=>report.textContent+='FAIL '+e.stack);
+async function suite() {
+    await test();
+    dirtyRectRegression(document.getElementById('view'));
+    if (zrender.supportsHTMLText()) {
+        const root = document.getElementById('view');
+        for (const dpr of [1,1.5,2,3]) await geometryRegression(root,dpr);
+        await animationRegression(root);
+        await visualOnlyRegression(root);
+        for (const cache of ['layer', 'bitmap']) {
+            for (const dpr of [1, 1.5, 2, 3]) await optimizedRegression(root, dpr, cache);
+        }
+    }
+}
+suite().then(()=>report.textContent+='DONE').catch(e=>report.textContent+='FAIL '+e.message+' '+e.stack);
 </script>

@@ -37,3 +37,39 @@ Use fixed width and height in CSS pixels when possible. Missing dimensions are m
 - The first frame can show fallback text. SVG, SSR and detached or virtual canvas targets use text. HTML is mounted only on connected physical Canvas 2D layers.
 - High-DPI export of a scene with HTML uses existing layers. Choose the intended devicePixelRatio during initialization. Extra export pixels upscale the existing scene.
 - Browser DOM hit testing can be intercepted by a canvas above the label. Put interactive labels on the top layer. Hover-layer cloning, progressive rendering and CSS-driven automatic relayout are outside this prototype.
+
+## Regression checks
+
+Run `npm test -- --runInBand HTMLText` after installing the project dependencies. The Jest tests use a simulated canvas to cover node ownership, paint ordering, failure, timeout, cleanup and text selection.
+
+After building the browser bundle above, open [test.html](./test.html) to check real Canvas pixels at DPR 1, 1.5, 2 and 3. The checks cover rotation, scaling, clip removal, overlapping fills, animation and disjoint dirty rectangles. [Forced fallback](./test.html?fallback) disables the native method in that page only. It also exercises ordinary rectangles on a canvas with no HTML content.
+
+To automate both paths, run the following commands from the repository root with Chrome installed.
+
+```sh
+tools=$(mktemp -d)
+npm install --prefix "$tools" --no-save playwright@1.62.0
+NODE_PATH="$tools/node_modules" node native-html-text/check.cjs chrome
+```
+
+The Chrome run requires the native API. For a different engine, install it with `"$tools/node_modules/.bin/playwright" install firefox` and replace `chrome` with `firefox`, `webkit` or `chromium` as appropriate. These runs detect support at runtime.
+
+## Canvas animation options
+
+The default renderer keeps HTML in the normal display list. To isolate topmost labels and reuse a frame while panning, pass the options at initialization.
+
+```js
+const zr = zrender.init(root, {
+    renderer: 'canvas',
+    htmlText: {cache: 'layer', willReadFrequently: true}
+});
+```
+
+- `separateLayer: true` uses a separate Canvas for the trailing run of HTML labels on each zlevel. Either cache mode or the readback hint also enables isolation. Interleaved foreground elements retain their original order. A single user-supplied Canvas cannot be split.
+- The isolated layer uses dirty rectangles for sparse updates and a full repaint for widespread changes. Fully offscreen labels are detached and mounted again when visible. A fixed width and height avoid synchronous intrinsic sizing. The formatter still runs for offscreen data.
+- `cache: 'layer'` reuses pixels and moves the DOM hit targets together when all visible labels translate by the same amount. Content changes, clipping, a new element order, or a source cropped at the viewport edge require a repaint. Export includes the layer offset.
+- `cache: 'bitmap'` additionally packs labels at the layer DPR into a shared bitmap. The source Canvas renders the tiles before the normal clear, then the brush pass applies each label's opacity once. The atlas is bounded by the layer area and 16 megapixels per layer. Overflow, transformed or clipped labels, missing geometry support, and individual DOM updates fall back to live drawing. Browser rasterization and fractional positioning can differ from the default path.
+- `willReadFrequently: true` requests a context hint only on the isolated layer. Performance depends on the browser and GPU. Test both settings with the actual chart.
+- `interactive: false` makes HTML descendants inert, including for keyboard focus and selection, and skips geometry updates for atlas tiles. Use it only for visual annotations. The default is interactive.
+
+The browser suite checks interaction, DPR scaling, compositing, order, invalidation and cleanup. Measure the actual frame rate separately using the ECharts benchmark.

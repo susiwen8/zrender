@@ -342,7 +342,7 @@ class ZRText extends Displayable<TextProps> implements GroupLike {
             child.zlevel = this.zlevel;
             child.z = this.z;
             child.z2 = this.z2;
-            child.culling = this.culling;
+            child.culling = this.culling || child instanceof HTMLText;
             child.cursor = this.cursor;
             child.invisible = this.invisible;
 

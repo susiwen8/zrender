@@ -4,10 +4,12 @@ import Layer, { isIncrementalLayer, LayerConfig, LayerDrawCursor } from './Layer
 import requestAnimationFrame from '../animation/requestAnimationFrame';
 import env from '../core/env';
 import HTMLTextManager from './HTMLTextManager';
+import HTMLText from '../graphic/HTMLText';
+import type { ZRenderInitOpt } from '../zrender';
 import Displayable from '../graphic/Displayable';
 import {
     IncrementalIdCompat, NullUndefined, WXCanvasRenderingContext,
-    ZLevel, ZLevel2, ZLEVEL2_INCREMENTAL, ZLEVEL2_NORMAL_ABOVE, ZLEVEL2_NORMAL_BELOW
+    ZLevel, ZLevel2, ZLEVEL2_HTML, ZLEVEL2_INCREMENTAL, ZLEVEL2_NORMAL_ABOVE, ZLEVEL2_NORMAL_BELOW
 } from '../core/types';
 import { GradientObject } from '../graphic/Gradient';
 import { ImagePatternObject } from '../graphic/Pattern';
@@ -99,6 +101,7 @@ interface CanvasPainterOption {
     width?: number | string  // Can be 10 / 10px / auto
     height?: number | string
     useDirtyRect?: boolean
+    htmlText?: ZRenderInitOpt['htmlText']
 }
 
 export type CanvasPainterRefreshOpt = {
@@ -156,7 +159,7 @@ function eachCursorInLayer(layer: Layer, cb: (cursor: LayerDrawCursor) => void):
 
 function ensureLayerListInZLevel(internal: CanvasPainterInternal, zlevel: ZLevel): Layer[] {
     const layers = internal.layers;
-    return layers[zlevel] || (layers[zlevel] = new Array(3)); // See `ZLevel2`
+    return layers[zlevel] || (layers[zlevel] = new Array(4)); // See `ZLevel2`
 }
 
 /**
@@ -209,7 +212,7 @@ interface CanvasPainterInternal {
 }
 
 export default class CanvasPainter implements PainterBase {
-    private _htmlText = new HTMLTextManager();
+    private _htmlText: HTMLTextManager;
 
     whenHTMLTextReady(timeout = 2500) {
         return this._htmlText.whenReady(timeout);
@@ -274,6 +277,7 @@ export default class CanvasPainter implements PainterBase {
 
         this._opts = opts = util.extend({}, opts || {}) as CanvasPainterOption;
 
+        this._htmlText = new HTMLTextManager(!opts.htmlText || opts.htmlText.interactive !== false);
         this.dpr = opts.devicePixelRatio || devicePixelRatio;
 
         this._singleCanvas = singleCanvas;
@@ -398,7 +402,7 @@ export default class CanvasPainter implements PainterBase {
             }
         }, EACH_LAYER_NOT_BUILTIN);
 
-        if (this._opts.useDirtyRect) {
+        if (this._opts.useDirtyRect || this._opts.htmlText) {
             this._prevDisplayList = list.slice();
         }
 
@@ -548,7 +552,38 @@ export default class CanvasPainter implements PainterBase {
                 return;
             }
 
-            const repaintRects = (painter._opts.useDirtyRect && !isIncrementalLayer(layer))
+            let dirtyRect = painter._opts.useDirtyRect && !isIncrementalLayer(layer);
+            if (layer.zlevel2 === ZLEVEL2_HTML) {
+                const bounds = layer.getElementRange();
+                const count = bounds.endIdx - bounds.startIdx;
+                const moved = layer.__htmlX || layer.__htmlY;
+                const first = painter._i.layerStack[0];
+                const hasBackground = painter._backgroundColor
+                    && first.zl === layer.zlevel && first.zl2 === layer.zlevel2;
+                if (count && count === layer.__htmlCount && painter._opts.htmlText.cache
+                    && !layer.motionBlur && !layer.clearColor && !layer.__firstTimePaint
+                    && !hasBackground
+                    && painter._htmlText.translate(layer, list, prevList, bounds.startIdx, bounds.endIdx)) {
+                    layer.__dirty = false;
+                    eachCursorInLayer(layer, function (cursor) {
+                        cursor.drawIdx = cursor.endIdx;
+                    });
+                    return;
+                }
+                layer.translateHTML(0, 0);
+                // A full animation should not spend time merging thousands of dirty rectangles.
+                dirtyRect = !layer.__firstTimePaint && !moved && count === layer.__htmlCount && layer.__htmlDirty > 0
+                    && layer.__htmlDirty * 4 < count && !layer.motionBlur;
+                layer.__htmlCount = count;
+                if (!dirtyRect) {
+                    layer.__firstTimePaint = false;
+                }
+                if (count && painter._opts.htmlText.cache === 'bitmap' && !layer.motionBlur
+                    && painter._htmlText.prepareAtlas(layer.ctx, list, bounds.startIdx, bounds.endIdx, layer.dpr)) {
+                    dirtyRect = false;
+                }
+            }
+            const repaintRects = dirtyRect
                 ? layer.createRepaintRects(list, prevList, painter._width, painter._height) : null;
 
             const firstLayerKey = painter._i.layerStack[0];
@@ -598,8 +633,12 @@ export default class CanvasPainter implements PainterBase {
             }
             else {
                 const dpr = this.dpr;
+                // Each disjoint dirty rectangle must replay the same range. The first
+                // pass consumes drawIdx even when the element only hits a later rect.
+                const drawIdx = layerCursor.drawIdx;
                 // Set repaintRect as clipPath
                 for (let r = 0; r < repaintRects.length; ++r) {
+                    layerCursor.drawIdx = drawIdx;
                     const rect = repaintRects[r];
 
                     ctx.save();
@@ -678,6 +717,11 @@ export default class CanvasPainter implements PainterBase {
                 }
             }
             else {
+                // A first/full pass has no repaintRect. Remember its bounds so
+                // the first move can erase the original location as well.
+                if ((this._opts.useDirtyRect || layer.zlevel2 === ZLEVEL2_HTML) && !useTimer) {
+                    el.setPrevPaintRect(el.getPaintRect());
+                }
                 brush(ctx, el, scope);
             }
 
@@ -749,7 +793,20 @@ export default class CanvasPainter implements PainterBase {
 
             // Context is created after dom inserted to document
             // Or excanvas will get 0px clientWidth and clientHeight
-            layer.initContext();
+            const htmlLayer = zlevel2 === ZLEVEL2_HTML;
+            layer.initContext(htmlLayer && this._opts.htmlText.willReadFrequently);
+            if (htmlLayer) {
+                // A foreground shape can split labels across canvases during emphasis.
+                // Only the drawable boxes should intercept events on this overlay.
+                layer.dom.style.pointerEvents = 'none';
+                layer.dom.setAttribute('data-zr-html-layer', '');
+            }
+            if (htmlLayer && this._opts.htmlText.cache) {
+                // Clip a translated bitmap once at the viewport instead of changing
+                // the clip path (and invalidating paint) on every animation frame.
+                this._domRoot.style.overflow = 'clip';
+                layer.dom.style.willChange = 'transform';
+            }
         }
 
         return layer;
@@ -903,7 +960,8 @@ export default class CanvasPainter implements PainterBase {
      *  - Theoretically, a physical layer can switch bettween incremental or non-incremental. But currently
      *    we do not support it.
      *  - [LIMITED_TO_3_CANVAS_LAYERS_PER_ZLEVEL]
-     *    To avoid excessive HTML Canvas creation, at most 3 layers can be created for a single `zlevel`.
+     *    Up to 3 normal/incremental layers per zlevel. The opt-in HTML suffix uses one
+     *    additional physical layer without changing display order.
      *    If two runs of consecutive incremental elements are separated by some normal elements, those normal
      *    elements are painted on `zlevel: 2`, and all incremental elements are painted on `zlevel: 1`,
      *    regardless of `el.z` and `el.z2` settings.
@@ -1005,6 +1063,10 @@ export default class CanvasPainter implements PainterBase {
 
         eachLayer(painter._i, function (layer) { // Reset flags
             layer.__dirty = false;
+            layer.__htmlDirty = 0;
+            if (paintAll && layer.zlevel2 === ZLEVEL2_HTML) {
+                layer.setUnpainted();
+            }
             eachCursorInLayer(layer, function (cursor) {
                 cursor.used = false;
                 cursor.endIdxNew = 0;
@@ -1016,6 +1078,11 @@ export default class CanvasPainter implements PainterBase {
         let currLayer: Layer = null;
         let currCursor: LayerDrawCursor = null;
         let aboveIncrementalInCurrZLevel = false;
+        const html = painter._opts.htmlText;
+        const separate = !painter._singleCanvas && html
+            && (html.separateLayer || html.willReadFrequently || html.cache);
+        let htmlStart = list.length;
+        let htmlEnd = 0;
 
         // NOTE: this loop is performance-sensitive, especially for large data.
         for (let idx = 0, len = list.length; idx < len; idx++) {
@@ -1029,7 +1096,23 @@ export default class CanvasPainter implements PainterBase {
                 aboveIncrementalInCurrZLevel = false;
             }
 
-            if (elIncremental) {
+            // Never lift an HTML label above a later non-HTML foreground shape.
+            // Find the suffix once per zlevel, without reordering the display list.
+            if (separate && idx >= htmlEnd && el instanceof HTMLText) {
+                htmlEnd = idx + 1;
+                while (htmlEnd < len && list[htmlEnd].zlevel === zlevel) {
+                    htmlEnd++;
+                }
+                htmlStart = htmlEnd;
+                while (htmlStart > idx && list[htmlStart - 1] instanceof HTMLText
+                    && !list[htmlStart - 1].incremental) {
+                    htmlStart--;
+                }
+            }
+            if (idx >= htmlStart && idx < htmlEnd) {
+                zlevel2 = ZLEVEL2_HTML;
+            }
+            else if (elIncremental) {
                 aboveIncrementalInCurrZLevel = true;
                 zlevel2 = ZLEVEL2_INCREMENTAL;
             }
@@ -1096,6 +1179,9 @@ export default class CanvasPainter implements PainterBase {
             if ((el.__dirty & REDRAW_BIT)
                 && !el.__inHover // Ignore dirty elements in hover layer.
             ) {
+                if (zlevel2 === ZLEVEL2_HTML) {
+                    currLayer.__htmlDirty++;
+                }
                 if (!elIncremental // Always dirty the entire normal layer if any dirty occurs.
                     || (!el.notClear && idx < currCursor.drawIdx)
                 ) {
@@ -1158,7 +1244,12 @@ export default class CanvasPainter implements PainterBase {
 
     clear() {
         this._htmlText.clear();
+        this._prevDisplayList = [];
         eachLayer(this._i, function (layer) {
+            if (layer.zlevel2 === ZLEVEL2_HTML) {
+                layer.translateHTML(0, 0);
+                layer.__htmlCount = 0;
+            }
             layer.clear();
             resetLayerDrawCursors(layer);
         }, EACH_LAYER_BUILTIN);
@@ -1255,12 +1346,10 @@ export default class CanvasPainter implements PainterBase {
                     layer.resize(width as number, height as number);
                 });
 
+                this._width = width;
+                this._height = height;
                 this.refresh({paintAll: true});
             }
-
-            this._width = width;
-            this._height = height;
-
         }
         return this;
     }
@@ -1313,7 +1402,9 @@ export default class CanvasPainter implements PainterBase {
             const height = imageLayer.dom.height;
             eachLayer(this._i, function (layer) {
                 if (layer.__builtin__) {
-                    ctx.drawImage(layer.dom, 0, 0, width, height);
+                    const dx = (layer.__htmlX || 0) * imageLayer.dpr;
+                    const dy = (layer.__htmlY || 0) * imageLayer.dpr;
+                    ctx.drawImage(layer.dom, dx, dy, width, height);
                 }
                 else if (layer.renderToCanvas) {
                     ctx.save();

@@ -1,0 +1,41 @@
+name: HTMLText browser tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['feat/native-html-text']
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'native-html-text/**'
+      - 'package*.json'
+      - '.github/workflows/html-text.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chrome, chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Install test tools outside the project
+        run: |
+          npm install --prefix "$RUNNER_TEMP/html-text" --no-save esbuild@0.28.2 playwright@1.62.0
+          echo "$RUNNER_TEMP/html-text/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "NODE_PATH=$RUNNER_TEMP/html-text/node_modules" >> "$GITHUB_ENV"
+      - run: playwright install --with-deps ${{ matrix.engine }}
+      - name: Build the browser fixture from source
+        run: |
+          esbuild src/all.ts --bundle --global-name=zrender --define:process.env.NODE_ENV='"production"' --outfile=native-html-text/zrender.js
+      - run: node native-html-text/check.cjs ${{ matrix.engine }}

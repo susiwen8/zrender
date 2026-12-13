@@ -89,4 +89,5 @@ class HTMLText extends TSpan {
 }
 
 HTMLText.prototype.type = 'html-text';
+HTMLText.prototype.culling = true;
 export default HTMLText;

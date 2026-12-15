@@ -48,7 +48,7 @@ export interface TSpanProps extends DisplayableProps {
 
 export type TSpanState = Pick<TSpanProps, DisplayableStatePropNames>
 
-class TSpan extends Displayable<TSpanProps> {
+class TSpan<Props extends TSpanProps = TSpanProps> extends Displayable<Props> {
 
     style: TSpanStyleProps
 

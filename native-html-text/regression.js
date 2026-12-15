@@ -243,3 +243,42 @@ async function visualOnlyRegression(root) {
         zr.dispose();
     }
 }
+
+async function resizeRegression(root) {
+    const zr = zrender.init(root, {devicePixelRatio: 1, useDirtyRect: true});
+    const node = document.createElement('div');
+    node.style.cssText = 'width:53px;height:24px;background:#0966aa';
+    const text = new zrender.Text({style: {html: node, text: 'fallback', x: 10, y: 10}});
+    zr.add(text);
+    try {
+        const ready = zr.whenHTMLTextReady();
+        check(zr.painter.hasPendingHTMLText(), 'initial paint pending');
+        check(await ready && !zr.painter.hasPendingHTMLText(), 'initial paint settled');
+        const box = node.parentElement;
+        const ctx = node.closest('canvas').getContext('2d');
+        const leaf = text.childrenRef()[0];
+        check(text.getBoundingRect().width === 53, 'initial intrinsic size');
+        for (const width of [175, 36]) {
+            node.style.width = width + 'px';
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            check(node.parentElement === box && box.offsetWidth === width, 'same drawable at ' + width);
+            check(text.getBoundingRect().width === width && leaf.getBoundingRect().width === width,
+                'parent and leaf bounds at ' + width);
+            check(ctx.getImageData(145, 20, 1, 1).data[3] === (width > 140 ? 255 : 0),
+                'dirty pixels after resize to ' + width);
+        }
+        text.setStyle('width', 80);
+        check(await zr.whenHTMLTextReady() && box.offsetWidth === 80, 'fixed width');
+        node.style.width = '180px';
+        node.style.height = '42px';
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        check(text.getBoundingRect().width === 80 && text.getBoundingRect().height === 42,
+            'mixed fixed and intrinsic axes');
+        zr.remove(text);
+        zr.flush();
+        check(!node.isConnected && !zr.painter.hasPendingHTMLText(), 'resize cleanup');
+    }
+    finally {
+        zr.dispose();
+    }
+}

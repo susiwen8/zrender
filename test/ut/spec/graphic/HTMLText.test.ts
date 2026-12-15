@@ -137,6 +137,27 @@ describe('HTMLText', () => {
         expect(await manager.whenReady(25)).toBe(true);
     });
 
+    it('waits for a reused node and releases pending paints on removal', async () => {
+        manager.draw(ctx, el);
+        expect(manager.isPending()).toBe(true);
+        paint([node.parentElement]);
+        manager.draw(ctx, el);
+        expect(manager.isPending()).toBe(false);
+        (canvas as any).requestPaint = jest.fn();
+        el.setStyle('htmlRevision', 1);
+        expect(manager.draw(ctx, el)).toBe(false);
+        const ready = manager.whenReady(500);
+        expect(manager.isPending()).toBe(true);
+        paint([]);
+        expect(manager.draw(ctx, el)).toBe(true);
+        manager.settle();
+        expect(await ready).toBe(true);
+        el.setStyle('htmlRevision', 2);
+        manager.draw(ctx, el);
+        manager.sync([]);
+        expect(manager.isPending()).toBe(false);
+    });
+
     it('reports failed draws and recovers on a new paint', async () => {
         manager.draw(ctx, el);
         paint([node.parentElement]);

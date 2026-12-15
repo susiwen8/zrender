@@ -25,6 +25,10 @@ interface Entry {
     ready: boolean
     painted: boolean
     failed: boolean
+    revision?: number
+    repaint?: boolean
+    autoWidth?: boolean
+    autoHeight?: boolean
     width?: number
     height?: number
 }
@@ -35,6 +39,7 @@ interface Entry {
  */
 export default class HTMLTextManager {
     private _frame = 0;
+    private _awaitingPaint = 0;
     private _pending: HTMLCanvasElement[] = [];
     private _entries: {[id: number]: Entry} = {};
     private _layers: HTMLCanvasElement[] = [];
@@ -55,13 +60,30 @@ export default class HTMLTextManager {
             const item = this._entries[id];
             // A paint already queued by a previous layer may fire after a node
             // is mounted, before that node has its own cached paint record.
-            if (item.canvas === event.target && (!changedSet || changedSet.has(item.box))) {
+            if (item.canvas === event.target && (item.repaint || !changedSet || changedSet.has(item.box))) {
                 // Dynamic CSS updates get a live draw, without rebuilding the whole atlas on hover.
                 item.tile = null;
                 item.painted = false;
-                if (!item.ready && this._pending.indexOf(item.canvas) < 0) {
-                    this._pending.push(item.canvas);
+                if (!item.ready) {
+                    this._awaitingPaint--;
+                    if (!item.repaint && this._pending.indexOf(item.canvas) < 0) {
+                        this._pending.push(item.canvas);
+                    }
                 }
+                // Read only changed, intrinsically sized boxes after browser layout.
+                // Batch all reads before the flush. No per-node observers or RAF loop.
+                const width = item.autoWidth ? item.box.offsetWidth : item.width;
+                const height = item.autoHeight ? item.box.offsetHeight : item.height;
+                if (width > 0 && height > 0 && (width !== item.width || height !== item.height)) {
+                    item.width = width;
+                    item.height = height;
+                    item.el.dirtyStyle(true);
+                    const parent = item.el.parent as unknown as Displayable;
+                    if (parent && parent.type === 'text') {
+                        parent.dirtyStyle();
+                    }
+                }
+                item.repaint = false;
                 item.ready = true;
                 item.failed = false;
                 item.el.markRedraw();
@@ -78,7 +100,14 @@ export default class HTMLTextManager {
         return this._layers.length > 0;
     }
 
+    isPending() {
+        return this._awaitingPaint > 0;
+    }
+
     private _remove(item: Entry) {
+        if (!item.ready) {
+            this._awaitingPaint--;
+        }
         if (item.box.parentNode) {
             item.box.parentNode.removeChild(item.box);
         }
@@ -283,15 +312,29 @@ export default class HTMLTextManager {
             }
             box.appendChild(node);
             item = this._entries[el.id] = {el, canvas, box, node, ready: false, painted: false, failed: false};
+            this._awaitingPaint++;
             canvas.appendChild(box);
         }
         const box = item.box;
         // Compare numbers, not serialized CSS: fractional widths are rounded by CSSOM.
-        if (item.width !== rect.width || item.height !== rect.height) {
+        const autoWidth = el.style.width == null;
+        const autoHeight = el.style.height == null;
+        if (item.revision !== el.style.htmlRevision
+            || item.width !== rect.width || item.height !== rect.height
+            || item.autoWidth !== autoWidth || item.autoHeight !== autoHeight) {
+            if (item.ready) {
+                this._awaitingPaint++;
+                // A reused node already has a paint record. requestPaint can report
+                // an empty change set for a no-op formatter or equivalent CSS.
+                item.repaint = !!(canvas as any).requestPaint;
+            }
+            item.revision = el.style.htmlRevision;
+            item.autoWidth = autoWidth;
+            item.autoHeight = autoHeight;
             item.width = rect.width;
             item.height = rect.height;
-            box.style.width = rect.width + 'px';
-            box.style.height = rect.height + 'px';
+            box.style.width = autoWidth ? 'max-content' : rect.width + 'px';
+            box.style.height = autoHeight ? 'max-content' : rect.height + 'px';
             item.tile = null;
             item.ready = item.painted = false;
             if ((canvas as any).requestPaint) {

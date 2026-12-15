@@ -153,6 +153,8 @@ export interface TextStylePropsPart {
 }
 export interface TextStyleProps extends TextStylePropsPart {
     html?: HTMLElement
+    /** Increment after in-place updates to include the next paint in readiness. */
+    htmlRevision?: number
 
     text?: string
 
@@ -395,7 +397,8 @@ class ZRText extends Displayable<TextProps> implements GroupLike {
             const verticalAlign = style.verticalAlign || this._defaultStyle.verticalAlign || 'top';
             this.isTruncated = false;
             child.useStyle({
-                html: style.html, width: style.width, height: style.height,
+                html: style.html, htmlRevision: style.htmlRevision,
+                width: style.width, height: style.height,
                 x: style.x || 0, y: style.y || 0, align, verticalAlign,
                 text: getStyleText(style), font: style.font || DEFAULT_FONT,
                 textAlign: align, textBaseline: verticalAlign,

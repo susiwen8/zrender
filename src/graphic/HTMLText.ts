@@ -6,6 +6,8 @@ import { TextAlign, TextVerticalAlign } from '../core/types';
 export interface HTMLTextStyleProps extends TSpanStyleProps {
     /** One fresh element per label. No HTML strings are parsed. */
     html?: HTMLElement
+    /** Increment after in-place updates to include the next paint in readiness. */
+    htmlRevision?: number
     width?: number
     height?: number
     align?: TextAlign
@@ -26,7 +28,7 @@ export function supportsHTMLText(): boolean {
 }
 
 /** A display-list leaf. Its inherited TSpan is the text-only fallback. */
-class HTMLText extends TSpan {
+class HTMLText extends TSpan<HTMLTextProps> {
     style: HTMLTextStyleProps;
 
     constructor(opts?: HTMLTextProps) {

@@ -214,6 +214,10 @@ interface CanvasPainterInternal {
 export default class CanvasPainter implements PainterBase {
     private _htmlText: HTMLTextManager;
 
+    hasPendingHTMLText() {
+        return this._htmlText.isPending();
+    }
+
     whenHTMLTextReady(timeout = 2500) {
         return this._htmlText.whenReady(timeout);
     }

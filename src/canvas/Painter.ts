@@ -1,4 +1,4 @@
-import {devicePixelRatio} from '../config';
+import { getDevicePixelRatio } from '../config';
 import * as util from '../core/util';
 import Layer, { isIncrementalLayer, LayerConfig, LayerDrawCursor } from './Layer';
 import requestAnimationFrame from '../animation/requestAnimationFrame';
@@ -8,6 +8,9 @@ import HTMLText from '../graphic/HTMLText';
 import type { ZRenderInitOpt } from '../zrender';
 import Displayable from '../graphic/Displayable';
 import {
+    DevicePixelRatioOpts,
+    DirtyRectOpts,
+    DOMSizeOpts,
     IncrementalIdCompat, NullUndefined, WXCanvasRenderingContext,
     ZLevel, ZLevel2, ZLEVEL2_HTML, ZLEVEL2_INCREMENTAL, ZLEVEL2_NORMAL_ABOVE, ZLEVEL2_NORMAL_BELOW
 } from '../core/types';
@@ -18,7 +21,7 @@ import { brush, brushLoopFinalize, BrushScope, brushSingle } from './graphic';
 import { PainterBase } from '../PainterBase';
 import BoundingRect from '../core/BoundingRect';
 import { REDRAW_BIT } from '../graphic/constants';
-import { getSize } from './helper';
+import { getSize, getSizeForSingleCanvas, isGetSizeWHNumeric } from './helper';
 import { platformApi } from '../core/platform';
 
 
@@ -96,11 +99,7 @@ function createBuiltinLayer(
     return layer;
 }
 
-interface CanvasPainterOption {
-    devicePixelRatio?: number
-    width?: number | string  // Can be 10 / 10px / auto
-    height?: number | string
-    useDirtyRect?: boolean
+interface CanvasPainterOption extends DOMSizeOpts, DevicePixelRatioOpts, DirtyRectOpts {
     htmlText?: ZRenderInitOpt['htmlText']
 }
 
@@ -197,6 +196,9 @@ const EACH_LAYER_NOT_BUILTIN = 2;
 const EACH_LAYER_NOT_HOVER = 4;
 const EACH_LAYER_BUILTIN_NOT_HOVER = EACH_LAYER_BUILTIN | EACH_LAYER_NOT_HOVER;
 
+function getDPR(opts: CanvasPainterOption): number {
+    return opts.devicePixelRatio || getDevicePixelRatio();
+}
 
 interface CanvasPainterInternal {
     // Order is maintained by zlevel and zlevel2.
@@ -282,7 +284,7 @@ export default class CanvasPainter implements PainterBase {
         this._opts = opts = util.extend({}, opts || {}) as CanvasPainterOption;
 
         this._htmlText = new HTMLTextManager(!opts.htmlText || opts.htmlText.interactive !== false);
-        this.dpr = opts.devicePixelRatio || devicePixelRatio;
+        const dpr = this.dpr = getDPR(opts);
 
         this._singleCanvas = singleCanvas;
 
@@ -310,25 +312,12 @@ export default class CanvasPainter implements PainterBase {
         }
         else {
             const rootCanvas = root as HTMLCanvasElement;
-            let width = rootCanvas.width;
-            let height = rootCanvas.height;
-
-            if (opts.width != null) {
-                // TODO sting?
-                width = opts.width as number;
-            }
-            if (opts.height != null) {
-                // TODO sting?
-                height = opts.height as number;
-            }
-            this.dpr = opts.devicePixelRatio || 1;
+            const width = this._width = getSizeForSingleCanvas(rootCanvas, 0, opts);
+            const height = this._height = getSizeForSingleCanvas(rootCanvas, 1, opts);
 
             // Use canvas width and height directly
-            rootCanvas.width = width * this.dpr;
-            rootCanvas.height = height * this.dpr;
-
-            this._width = width;
-            this._height = height;
+            rootCanvas.width = width * dpr;
+            rootCanvas.height = height * dpr;
 
             // Create layer if only one given canvas
             // Device can be specified to create a high dpi image.
@@ -435,11 +424,13 @@ export default class CanvasPainter implements PainterBase {
         // unnecessarily repeated clearing.
         hoverLayer.clear();
 
+        const dpr = this.dpr;
         const scope: BrushScope = {
             inHover: true,
             viewWidth: this._width,
             viewHeight: this._height,
-            beforeBrushParam: {},
+            beforeBrushParam: {dpr},
+            dpr,
         };
 
         let ctx;
@@ -490,7 +481,7 @@ export default class CanvasPainter implements PainterBase {
      * @deprecated
      */
     paintOne(ctx: CanvasRenderingContext2D, el: Displayable) {
-        brushSingle(ctx, el);
+        brushSingle(ctx, el, this.dpr);
     }
 
     private _paintList(list: Displayable[], prevList: Displayable[], redrawId?: number) {
@@ -676,6 +667,7 @@ export default class CanvasPainter implements PainterBase {
         repaintRect: BoundingRect | NullUndefined,
         contentRetained: boolean,
     ): void {
+        const dpr = this.dpr;
         const scope: BrushScope = {
             inHover: false,
             allClipped: false,
@@ -683,7 +675,8 @@ export default class CanvasPainter implements PainterBase {
             viewWidth: this._width,
             viewHeight: this._height,
             htmlText: this._htmlText,
-            beforeBrushParam: {contentRetained}
+            dpr,
+            beforeBrushParam: {contentRetained, dpr}
         };
         const ctx = layer.ctx;
         const useTimer = isIncrementalLayer(layer);
@@ -1309,52 +1302,87 @@ export default class CanvasPainter implements PainterBase {
     }
 
     /**
-     * 区域大小变化后重绘
+     * If a parameter is not specified, recalculate it from the original `opts` passed to
+     * the constructor.
+     * Omitting certain or all parameters allows zrender to automatically adapt
+     * to the current values of DOM container size or DPR.
      */
     resize(
-        width?: number | string,
-        height?: number | string
+        width?: CanvasPainterOption['width'],
+        height?: CanvasPainterOption['height'],
+        devicePixelRatio?: number
     ) {
-        if (!this._domRoot.style) { // Maybe in node or worker
-            if (width == null || height == null) {
-                return;
-            }
-            // TODO width / height may be string
-            this._width = width as number;
-            this._height = height as number;
+        const opts = this._opts;
+        const root = this.root;
+        const domRoot = this._domRoot;
+        const isSingleCanvas = this._singleCanvas;
 
-            this._ensureLayer(CANVAS_ZLEVEL).resize(width as number, height as number);
+        if (devicePixelRatio != null) {
+            opts.devicePixelRatio = devicePixelRatio; // Save DPR to `opts`.
         }
-        else {
-            const domRoot = this._domRoot;
-            // FIXME Why ?
-            domRoot.style.display = 'none';
+        devicePixelRatio = getDPR(opts);
 
-            // Save input w/h
-            const opts = this._opts;
-            const root = this.root;
+        function setToOpts(width?: CanvasPainterOption['width'], height?: CanvasPainterOption['height']): void {
+            // Save w/h to `opts`.
             width != null && (opts.width = width);
             height != null && (opts.height = height);
+        }
 
-            width = getSize(root, 0, opts);
-            height = getSize(root, 1, opts);
+        let wNum: number;
+        let hNum: number;
 
-            domRoot.style.display = '';
-
-            // 优化没有实际改变的resize
-            if (this._width !== width || height !== this._height) {
-                domRoot.style.width = width + 'px';
-                domRoot.style.height = height + 'px';
-
-                eachLayer(this._i, function (layer) {
-                    layer.resize(width as number, height as number);
-                });
-
-                this._width = width;
-                this._height = height;
-                this.refresh({paintAll: true});
+        if (isSingleCanvas) {
+            // Both width and height are required in `singleCanvas` case, otherwise, the omitted width/height
+            // has to be calculated and introduces necessary complexity.
+            if (isGetSizeWHNumeric(opts, 0) && isGetSizeWHNumeric(opts, 1)) {
+                setToOpts(width, height);
+                wNum = getSizeForSingleCanvas(null, 0, opts);
+                hNum = getSizeForSingleCanvas(null, 1, opts);
+            }
+            else {
+                wNum = this._width;
+                hNum = this._height;
             }
         }
+        else {
+            setToOpts(width, height);
+            // FIXME Why ?
+            // (This code was introduced in zr2.0-)
+            domRoot.style.display = 'none';
+
+            wNum = getSize(root, 0, opts);
+            hNum = getSize(root, 1, opts);
+
+            domRoot.style.display = '';
+        }
+
+        const anythingChanged = this._width !== wNum || this._height !== hNum || devicePixelRatio !== this.dpr;
+
+        if (devicePixelRatio !== this.dpr && opts.htmlText && opts.htmlText.cache === 'bitmap') {
+            this._htmlText.invalidateAtlases();
+        }
+
+        // Save calculated size and DPR.
+        this._width = wNum;
+        this._height = hNum;
+        this.dpr = devicePixelRatio;
+
+        if (anythingChanged) {
+            if (isSingleCanvas) {
+                this._ensureLayer(CANVAS_ZLEVEL).resize(wNum, hNum, devicePixelRatio);
+            }
+            else {
+                domRoot.style.width = wNum + 'px';
+                domRoot.style.height = hNum + 'px';
+
+                eachLayer(this._i, function (layer) {
+                    layer.resize(wNum, hNum, devicePixelRatio);
+                });
+            }
+
+            this.refresh({paintAll: true});
+        }
+
         return this;
     }
 
@@ -1391,7 +1419,8 @@ export default class CanvasPainter implements PainterBase {
             return this._i.layers[CANVAS_ZLEVEL][0].dom;
         }
 
-        const imageLayer = new Layer('image', this, opts.pixelRatio || this.dpr);
+        const dpr = opts.pixelRatio || this.dpr;
+        const imageLayer = new Layer('image', this, dpr);
         imageLayer.initContext();
         imageLayer.clear(false, opts.backgroundColor || this._backgroundColor);
 
@@ -1423,7 +1452,8 @@ export default class CanvasPainter implements PainterBase {
                 inHover: false,
                 viewWidth: this._width,
                 viewHeight: this._height,
-                beforeBrushParam: {},
+                dpr,
+                beforeBrushParam: {dpr},
             };
             const displayList = this.storage.getDisplayList(true);
             for (let i = 0, len = displayList.length; i < len; i++) {

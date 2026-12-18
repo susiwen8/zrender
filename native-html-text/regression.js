@@ -198,6 +198,24 @@ async function optimizedRegression(root, dpr, cache) {
         last.attr('z', 1);
         zr.remove(cover);
         check(await zr.whenHTMLTextReady() && pixel(26, 145)[2] === 255, name + 'split restored');
+        const nextDpr = dpr === 2 ? 1 : 2;
+        const activeCanvas = first.style.html.closest('canvas');
+        const activeCtx = activeCanvas.getContext('2d');
+        const drawImage = activeCtx.drawImage;
+        let tileWidth;
+        activeCtx.drawImage = function (...args) {
+            if (args.length === 9) {
+                tileWidth = args[3];
+            }
+            return drawImage.apply(this, args);
+        };
+        zr.resize({devicePixelRatio: nextDpr});
+        check(await zr.whenHTMLTextReady() && activeCanvas.width === zr.getWidth() * nextDpr
+            && hit(26, 145) === first.style.html && pixel(26, 145)[2] === 255, name + 'resize DPR and hit test');
+        if (cache === 'bitmap' && activeCanvas.updateElementGeometry) {
+            check(tileWidth === 20 * nextDpr, name + 'rebuild atlas at the new DPR');
+        }
+        activeCtx.drawImage = drawImage;
         zr.resize({width: 180, height: 160});
         check(await zr.whenHTMLTextReady() && !labels[9].style.html.isConnected
             && pixel(26, 145)[2] === 255, name + 'resize culls outside the new viewport');

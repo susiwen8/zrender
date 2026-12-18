@@ -25,6 +25,10 @@ export interface SVGVNode {
     elm?: Node
     key: string
 };
+/**
+ * SECURITY: Do not add user-provided key to `attrs`, otherwise
+ * prototype pollution may be introduced.
+ */
 export function createVNode(
     tag: string,
     key: string,
@@ -44,8 +48,9 @@ export function createVNode(
 function createElementOpen(name: string, attrs?: SVGVNodeAttrs) {
     const attrsStr: string[] = [];
     if (attrs) {
-        // eslint-disable-next-line
-        for (let key in attrs) {
+        const keyList = keys(attrs);
+        for (let i = 0; i < keyList.length; i++) {
+            const key = keyList[i];
             const val = attrs[key];
             let part = key;
             // Same with the logic in patch.
@@ -53,7 +58,7 @@ function createElementOpen(name: string, attrs?: SVGVNodeAttrs) {
                 continue;
             }
             else if (val !== true && val != null) {
-                part += `="${val}"`;
+                part += `="${encodeHTML(val + '')}"`;
             }
             attrsStr.push(part);
         }
@@ -65,6 +70,9 @@ function createElementClose(name: string) {
     return `</${name}>`;
 }
 
+/**
+ * CAVEAT: @see ZR_SVG_INJECTION_RISK for security risks.
+ */
 export function vNodeToString(el: SVGVNode, opts?: {
     newline?: boolean
 }) {
@@ -80,6 +88,9 @@ export function vNodeToString(el: SVGVNode, opts?: {
     return convertElToString(el);
 }
 
+/**
+ * CAVEAT: @see ZR_SVG_INJECTION_RISK for security risks.
+ */
 export function getCssString(
     selectorNodes: Record<string, CSSSelectorVNode>,
     animationNodes: Record<string, CSSAnimationVNode>,

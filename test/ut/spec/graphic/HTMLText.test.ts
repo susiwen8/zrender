@@ -220,6 +220,20 @@ describe('HTMLText', () => {
         expect(manager.translate(layer, [el], [el], 0, 1)).toBe(false);
     });
 
+    it('uses the brush DPR to reject a cached pan from a clipped high-DPI source', () => {
+        const layer = new Layer(canvas, null, 2);
+        // The right edge at 170.5 CSS pixels is clipped on a 300 pixel canvas at DPR 2.
+        el.attr('x', 100);
+        el.updateTransform();
+        manager.draw(ctx, el, 2);
+        paint([node.parentElement]);
+        manager.draw(ctx, el, 2);
+        el.__dirty = 0;
+        el.attr('x', 10);
+        el.updateTransform();
+        expect(manager.translate(layer, [el], [el], 0, 1)).toBe(false);
+    });
+
     it('resolves every pending waiter on teardown', async () => {
         manager.draw(ctx, el);
         const waits = [manager.whenReady(1000), manager.whenReady(1000)];

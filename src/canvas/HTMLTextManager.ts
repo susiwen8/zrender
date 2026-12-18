@@ -162,6 +162,21 @@ export default class HTMLTextManager {
         this._layers = used;
     }
 
+    // Atlas tiles are physical pixels. Rebuild them at the new DPR on the next brush.
+    invalidateAtlases() {
+        for (const id in this._entries) {
+            if (hasOwn(this._entries, id)) {
+                const item = this._entries[id];
+                if (item.tile) {
+                    item.tile = null;
+                    if (this._pending.indexOf(item.canvas) < 0) {
+                        this._pending.push(item.canvas);
+                    }
+                }
+            }
+        }
+    }
+
     // A common pan can move all pixels and DOM hit targets together. Fall back
     // to brushing if a new pixel would have to come from outside the bitmap.
     translate(layer: Layer, list: Displayable[], prev: Displayable[], start: number, end: number) {
@@ -270,7 +285,7 @@ export default class HTMLTextManager {
         return true;
     }
 
-    draw(ctx: CanvasRenderingContext2D, el: HTMLText): boolean {
+    draw(ctx: CanvasRenderingContext2D, el: HTMLText, dpr = 1): boolean {
         const canvas = ctx.canvas;
         const node = el.style.html;
         if (!node || !canvas || !canvas.isConnected || !('content' in canvas)
@@ -346,7 +361,6 @@ export default class HTMLTextManager {
         }
         const tile = item.tile;
         const m = el.transform;
-        const dpr = (ctx as any).dpr || 1;
         const tx = m ? m[4] : 0;
         const ty = m ? m[5] : 0;
         const left = tx + rect.x;

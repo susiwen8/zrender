@@ -4,7 +4,6 @@ import { GradientObject } from '../graphic/Gradient';
 import { ImagePatternObject, InnerImagePatternObject } from '../graphic/Pattern';
 import { LinearGradientObject } from '../graphic/LinearGradient';
 import { RadialGradientObject } from '../graphic/RadialGradient';
-import { ZRCanvasRenderingContext } from '../core/types';
 import { createOrUpdateImage, isImageReady } from '../graphic/helper/image';
 import { getCanvasGradient, isClipPathChanged } from './helper';
 import Path, { PathStyleProps } from '../graphic/Path';
@@ -18,6 +17,7 @@ import { getLineDash } from './dashStyle';
 import { REDRAW_BIT, SHAPE_CHANGED_BIT } from '../graphic/constants';
 import type IncrementalDisplayable from '../graphic/IncrementalDisplayable';
 import { DEFAULT_FONT } from '../core/platform';
+import { getDevicePixelRatio } from '../config';
 
 
 const pathProxyForDraw = new PathProxy(true);
@@ -193,7 +193,7 @@ function brushPath(
 
     // Update path sx, sy
     const scale = el.getGlobalScale();
-    path.setScale(scale[0], scale[1], el.segmentIgnoreThreshold);
+    path.setScale(scale[0], scale[1], el.segmentIgnoreThreshold, scope.dpr);
 
     let lineDash;
     let lineDashOffset;
@@ -204,7 +204,6 @@ function brushPath(
     let needsRebuild = true;
 
     if (firstDraw || (dirtyFlag & SHAPE_CHANGED_BIT)) {
-        path.setDPR((ctx as any).dpr);
         if (strokePart) {
             // Use rebuildPath for percent stroke, so no context.
             path.setContext(null);
@@ -416,7 +415,7 @@ function bindCommonProps(
                 styleChanged = true;
             }
             // FIXME Invalid property value will cause style leak from previous element.
-            ctx[propName] = (ctx as ZRCanvasRenderingContext).dpr * (style[propName] || 0);
+            ctx[propName] = scope.dpr * (style[propName] || 0);
         }
     }
     if (forceSetAll || style.shadowColor !== prevStyle.shadowColor) {
@@ -516,9 +515,9 @@ function bindImageStyle(
     );
 }
 
-function setContextTransform(ctx: CanvasRenderingContext2D, el: Displayable) {
+function setContextTransform(ctx: CanvasRenderingContext2D, el: Displayable, scope: BrushScope) {
     const m = el.transform;
-    const dpr = (ctx as ZRCanvasRenderingContext).dpr || 1;
+    const dpr = scope.dpr;
     if (m) {
         ctx.setTransform(dpr * m[0], dpr * m[1], dpr * m[2], dpr * m[3], dpr * m[4], dpr * m[5]);
     }
@@ -534,7 +533,7 @@ function updateClipStatus(clipPaths: Path[], ctx: CanvasRenderingContext2D, scop
         // Ignore draw following elements if clipPath has zero area.
         allClipped = allClipped || clipPath.isZeroArea();
 
-        setContextTransform(ctx, clipPath);
+        setContextTransform(ctx, clipPath, scope);
         ctx.beginPath();
         clipPath.buildPath(ctx, clipPath.shape);
         ctx.clip();
@@ -570,6 +569,8 @@ export type BrushScope = {
     // width / height of viewport
     viewWidth: number
     viewHeight: number
+
+    dpr: number
 
     // Status for clipping
     prevElClipPaths?: Path[] // Only paths with length > 0 can be assigned.
@@ -619,8 +620,14 @@ function flushPathDrawn(ctx: CanvasRenderingContext2D, scope: BrushScope) {
     }
 }
 
-export function brushSingle(ctx: CanvasRenderingContext2D, el: Displayable) {
-    const scope = { inHover: false, viewWidth: 0, viewHeight: 0, beforeBrushParam: {} };
+export function brushSingle(ctx: CanvasRenderingContext2D, el: Displayable, dpr?: number) {
+    if (dpr == null) {
+        // NOTE: `brushSingle` has long been exported with no parameter `dpr` (e.g., exported
+        // to echarts-gl via echarts as `innerDrawElementOnCanvas`).
+        // So keep backward compatibility.
+        dpr = getDevicePixelRatio();
+    }
+    const scope = { inHover: false, viewWidth: 0, viewHeight: 0, beforeBrushParam: {dpr}, dpr};
     brush(ctx, el, scope);
     brushLoopFinalize(ctx, scope);
 }
@@ -719,7 +726,7 @@ export function brush(
     if (forceSetTransform || isTransformChanged(m, prevEl.transform)) {
         // Flush
         flushPathDrawn(ctx, scope);
-        setContextTransform(ctx, el);
+        setContextTransform(ctx, el, scope);
     }
     else if (!canBatchPath) {
         // Flush
@@ -751,7 +758,7 @@ export function brush(
             bindPathAndTextCommonStyle(ctx, el as TSpan, prevEl as TSpan, forceSetStyle, scope);
             // HTMLText already participates in the normal layer. The hover layer cannot
             // draw another canvas' drawable and must not overlay a duplicate fallback.
-            if (!(el instanceof HTMLText && (scope.inHover || (scope.htmlText && scope.htmlText.draw(ctx, el))))) {
+            if (!(el instanceof HTMLText && (scope.inHover || (scope.htmlText && scope.htmlText.draw(ctx, el, scope.dpr))))) {
                 brushText(ctx, el as TSpan, style);
             }
         }
@@ -823,14 +830,16 @@ function brushIncremental(
     // Provide an inner scope.
     // Save current context and restore after brushed.
     ctx.save();
+    const dpr = scope.dpr;
     let innerScope: BrushScope = {
         prevElClipPaths: null,
         prevEl: null,
         allClipped: false,
         viewWidth: scope.viewWidth,
         viewHeight: scope.viewHeight,
+        dpr,
         inHover: scope.inHover,
-        beforeBrushParam: {}
+        beforeBrushParam: {dpr}
     };
     let i;
     let len;

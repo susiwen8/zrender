@@ -1,11 +1,9 @@
 import * as util from '../core/util';
-import {devicePixelRatio} from '../config';
 import { ImagePatternObject } from '../graphic/Pattern';
 import CanvasPainter from './Painter';
 import { GradientObject, InnerGradientObject } from '../graphic/Gradient';
 import {
-    INCREMENTAL_ID_FALSE, IncrementalId, ZLevel, ZLevel2, ZLEVEL2_NORMAL_BELOW,
-    ZRCanvasRenderingContext
+    INCREMENTAL_ID_FALSE, IncrementalId, ZLevel, ZLevel2, ZLEVEL2_NORMAL_BELOW
 } from '../core/types';
 import Eventful from '../core/Eventful';
 import Element, { ElementEventCallback } from '../Element';
@@ -15,6 +13,7 @@ import Displayable from '../graphic/Displayable';
 import BoundingRect from '../core/BoundingRect';
 import { REDRAW_BIT } from '../graphic/constants';
 import { platformApi } from '../core/platform';
+import { getDevicePixelRatio } from '../config';
 
 function createDom(id: string, painter: CanvasPainter, dpr: number) {
     const newDom = platformApi.createCanvas();
@@ -32,10 +31,14 @@ function createDom(id: string, painter: CanvasPainter, dpr: number) {
         newDom.setAttribute('data-zr-dom-id', id);
     }
 
-    newDom.width = width * dpr;
-    newDom.height = height * dpr;
+    updateDomByDPR(newDom, width, height, dpr);
 
     return newDom;
+}
+
+function updateDomByDPR(dom: HTMLCanvasElement, width: number, height: number, dpr: number): void {
+    dom.width = width * dpr;
+    dom.height = height * dpr;
 }
 
 export function isIncrementalLayer(layer: Layer): boolean {
@@ -156,7 +159,7 @@ export default class Layer extends Eventful {
         super();
 
         let dom;
-        dpr = dpr || devicePixelRatio;
+        dpr = dpr || getDevicePixelRatio();
         if (typeof id === 'string') {
             dom = createDom(id, painter, dpr);
         }
@@ -212,7 +215,6 @@ export default class Layer extends Eventful {
         this.ctx = readFrequently
             ? this.dom.getContext('2d', {willReadFrequently: true} as CanvasRenderingContext2DSettings)
             : this.dom.getContext('2d');
-        (this.ctx as ZRCanvasRenderingContext).dpr = this.dpr;
     }
 
     setUnpainted() {
@@ -423,8 +425,13 @@ export default class Layer extends Eventful {
         return (this._paintRects || []).slice();
     }
 
-    resize(width: number, height: number) {
-        const dpr = this.dpr;
+    resize(width: number, height: number, dpr?: number) {
+
+        if (dpr != null) {
+            this.dpr = dpr;
+        }
+
+        dpr = this.dpr;
 
         const dom = this.dom;
         const domStyle = dom.style;
@@ -435,12 +442,10 @@ export default class Layer extends Eventful {
             domStyle.height = height + 'px';
         }
 
-        dom.width = width * dpr;
-        dom.height = height * dpr;
+        updateDomByDPR(dom, width, height, dpr);
 
         if (domBack) {
-            domBack.width = width * dpr;
-            domBack.height = height * dpr;
+            updateDomByDPR(domBack, width, height, dpr);
 
             if (dpr !== 1) {
                 this.ctxBack.scale(dpr, dpr);

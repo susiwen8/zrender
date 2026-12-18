@@ -2,6 +2,14 @@
 
 This branch adds a display-list leaf that draws a live DOM subtree directly on the owning Canvas 2D context. No intermediate image is generated for a label. Each renderer owns its DOM registrations and paint listeners. The normal brush pass supplies transforms, stacking, opacity and canvas clips.
 
+## Interactive example
+
+[Compare live controls and raster labels](https://susiwen8.github.io/echarts/gallery/en/modes.html#auto).
+After building zrender.js below, run `node native-html-text/build-demo.cjs` with esbuild
+on PATH (or set HTML_TEXT_ESBUILD to its path). Open modes.html and use Tab and Enter.
+The example chooses HTMLText for live controls and Image for static snapshots.
+The choice is made by the example. There is no htmlMode property on HTMLText.
+
 ## Build and test
 
 From the root of this branch, run the following command with Node.js and npm. This builds from TypeScript sources. The release files in dist belong to upstream 6.1.0.

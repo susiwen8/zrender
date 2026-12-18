@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ZRender · HTMLText</title>
+<style>
+*{box-sizing:border-box}
+body{font:15px/1.6 system-ui,sans-serif;background:#f6f7fc;margin:0;color:#1b2238}
+main{max-width:940px;margin:6vh auto;padding:0 16px}
+header,nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{justify-content:space-between}
+h1{font-size:clamp(20px,4vw,29px);margin:.2em 0}
+a,button{font:inherit;color:#5040c7;text-decoration:none;font-weight:600}
+nav a,.counter{padding:6px 13px;border-radius:9px;background:white}
+[aria-current]{background:#5543cf;color:white}
+#chart{height:360px;background:white;border-radius:16px;border:1px solid #e5e7f0}
+.counter{display:grid;place-items:center;width:64px;height:34px;padding:0;background:#efeaff;color:#4c35c9;border:0;font:650 15px system-ui}
+button.counter{background:#5440d9;color:white;cursor:pointer}
+.counter:focus-visible{outline:3px solid #ffbb3a;outline-offset:-3px}
+#counts{color:#5543cf;font-weight:600}
+summary{cursor:pointer;font-weight:600}
+pre{padding:18px;overflow:auto;background:#182234;color:#e6ebff;border-radius:12px;font-size:14px}
+</style>
+<main>
+<header><h1>ZRender · HTMLText</h1>
+<nav><a href="#auto">Auto</a><a href="#live">Live DOM</a><a href="#snapshot">Snapshot</a></nav>
+</header>
+<p id="hint"></p>
+<div id="chart" role="group" aria-label="Region totals"></div>
+<p id="counts" aria-live="polite"></p>
+<details><summary>TypeScript</summary><pre><code id="code"></code></pre></details>
+</main>
+<script src="zrender.js"></script>
+<script src="modes.js"></script>
+</html>

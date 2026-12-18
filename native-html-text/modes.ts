@@ -91,8 +91,18 @@ async function draw() {
     if (interactive) node.onclick=()=>{
       values[i]=values[i]===100 ? 1 : values[i]+1;
       node.textContent=values[i]+' +';
-      bar.setShape({height:barHeight(i),y:baseline-barHeight(i)});
-      text.attr({y:baseline-barHeight(i)-height-9});
+      const shape={height:barHeight(i),y:baseline-barHeight(i)};
+      const next={y:shape.y-height-9};
+      bar.stopAnimation();
+      text.stopAnimation();
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        bar.setShape(shape);
+        text.attr(next);
+      } else {
+        const motion={duration:280,easing:'cubicInOut' as const};
+        bar.animateTo({shape},motion);
+        text.animateTo(next,motion);
+      }
       text.setStyle({text:String(values[i]),htmlRevision:++clicks});
       report();
     };

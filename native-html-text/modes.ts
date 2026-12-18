@@ -21,23 +21,40 @@ function label(i:number, interactive:boolean) {
 
 // Rasterize in a temporary, inert canvas. Dispose before presenting the image.
 async function snapshot(i:number) {
-  const scratch=document.createElement('div');
+  const scratch=document.createElement('canvas');
+  scratch.setAttribute('content','drawable');
   scratch.inert=true;
-  scratch.style.cssText='position:fixed;left:-10000px;top:0;width:64px;height:34px';
-  document.body.append(scratch);
-  const temp=zrender.init(scratch,{devicePixelRatio:2});
+  scratch.width=width*2;
+  scratch.height=height*2;
+  scratch.style.cssText='position:fixed;left:0;top:0;opacity:0;pointer-events:none;width:64px;height:34px';
+  const ctx=scratch.getContext('2d')! as CanvasRenderingContext2D & {
+    drawElementImage(node:HTMLElement,x:number,y:number,w:number,h:number):void;
+  };
+  const node=label(i,false);
+  node.setAttribute('drawable','');
+  node.style.cssText='position:absolute;left:0;top:0';
+  scratch.append(node);
+  const image=document.createElement('canvas');
+  image.width=scratch.width;
+  image.height=scratch.height;
   try {
-    temp.add(new zrender.HTMLText({style:{html:label(i,false),text:String(values[i]),width,height}}));
-    temp.refreshImmediately();
-    if (!await temp.whenHTMLTextReady(5000)) throw Error('HTMLText paint timeout');
-    const image=document.createElement('canvas');
-    image.width=2*width;
-    image.height=2*height;
-    image.getContext('2d')!.drawImage(scratch.querySelector('canvas')!,0,0);
+    await new Promise<void>((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('Canvas paint timeout')),5000);
+      scratch.addEventListener('paint',()=>{
+        clearTimeout(timer);
+        try {
+          ctx.drawElementImage(node,0,0,image.width,image.height);
+          image.getContext('2d')!.drawImage(scratch,0,0);
+          resolve();
+        } catch(error) { reject(error); }
+      },{once:true});
+      document.body.append(scratch);
+      (scratch as HTMLCanvasElement & {requestPaint?():void}).requestPaint?.();
+    });
     return image;
   } finally {
-    temp.dispose();
     scratch.remove();
+    scratch.width=scratch.height=0;
   }
 }
 

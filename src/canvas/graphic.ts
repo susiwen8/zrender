@@ -9,7 +9,7 @@ import { getCanvasGradient, isClipPathChanged } from './helper';
 import Path, { PathStyleProps } from '../graphic/Path';
 import ZRImage, { ImageStyleProps } from '../graphic/Image';
 import HTMLText from '../graphic/HTMLText';
-import HTMLTextManager from './HTMLTextManager';
+import type CanvasPainter from './Painter';
 import TSpan, {TSpanStyleProps} from '../graphic/TSpan';
 import { MatrixArray } from '../core/matrix';
 import { RADIAN_TO_DEGREE } from '../core/util';
@@ -563,7 +563,7 @@ const DRAW_TYPE_TEXT = 3;
 const DRAW_TYPE_INCREMENTAL = 4;
 
 export type BrushScope = {
-    htmlText?: HTMLTextManager
+    htmlPainter?: CanvasPainter
     inHover: boolean
 
     // width / height of viewport
@@ -758,7 +758,8 @@ export function brush(
             bindPathAndTextCommonStyle(ctx, el as TSpan, prevEl as TSpan, forceSetStyle, scope);
             // HTMLText already participates in the normal layer. The hover layer cannot
             // draw another canvas' drawable and must not overlay a duplicate fallback.
-            if (!(el instanceof HTMLText && (scope.inHover || (scope.htmlText && scope.htmlText.draw(ctx, el, scope.dpr))))) {
+            if (!(el instanceof HTMLText && (scope.inHover
+                || (scope.htmlPainter && scope.htmlPainter.drawHTMLText(ctx, el, scope.dpr))))) {
                 brushText(ctx, el as TSpan, style);
             }
         }

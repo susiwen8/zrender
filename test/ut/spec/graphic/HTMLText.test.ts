@@ -234,6 +234,41 @@ describe('HTMLText', () => {
         expect(manager.translate(layer, [el], [el], 0, 1)).toBe(false);
     });
 
+    it('waits for font loading and a new paint, then removes the font listener', async () => {
+        const saved = Object.getOwnPropertyDescriptor(document, 'fonts');
+        const fonts = Object.assign(new EventTarget(), {status: 'loading'});
+        const cleanup = jest.spyOn(fonts, 'removeEventListener');
+        Object.defineProperty(document, 'fonts', {configurable: true, value: fonts});
+        try {
+            (canvas as any).requestPaint = jest.fn();
+            manager.draw(ctx, el);
+            paint([node.parentElement]);
+            manager.draw(ctx, el);
+            const ready = manager.whenReady(500);
+            fonts.status = 'loaded';
+            fonts.dispatchEvent(new Event('loadingdone'));
+            expect(manager.isPending()).toBe(true);
+            expect(cleanup).toHaveBeenCalledTimes(1);
+            paint([]);
+            manager.draw(ctx, el);
+            manager.settle();
+            expect(await ready).toBe(true);
+            fonts.status = 'loading';
+            const abandoned = manager.whenReady(500);
+            manager.clear();
+            expect(await abandoned).toBe(false);
+            expect(cleanup).toHaveBeenCalledTimes(2);
+        }
+        finally {
+            if (saved) {
+                Object.defineProperty(document, 'fonts', saved);
+            }
+            else {
+                delete (document as any).fonts;
+            }
+        }
+    });
+
     it('resolves every pending waiter on teardown', async () => {
         manager.draw(ctx, el);
         const waits = [manager.whenReady(1000), manager.whenReady(1000)];

@@ -262,6 +262,45 @@ async function visualOnlyRegression(root) {
     }
 }
 
+async function liveRegression(root) {
+    const zr = zrender.init(root, {devicePixelRatio: 1});
+    const node = document.createElement('button');
+    node.textContent = 'SearchableStation918';
+    node.style.cssText = 'border:0;background:#f00;width:160px;height:40px';
+    const label = new zrender.HTMLText({x: 10, y: 20, style: {html:node, text:'Station'}});
+    zr.add(label);
+    try {
+        check(await zr.whenHTMLTextReady() && zr.painter.hasInteractiveHTMLText(), 'live DOM ready');
+        if (window.find) {
+            check(window.find(node.textContent, false, false, true)
+                && getSelection().toString() === node.textContent, 'find and select live text');
+            getSelection().removeAllRanges();
+        }
+        node.focus();
+        const previous = node.parentNode;
+        label.attr('zlevel', 3);
+        check(await zr.whenHTMLTextReady(), 'paint on new layer');
+        if (Element.prototype.moveBefore) {
+            check(document.activeElement === node && previous === node.parentNode, 'focus follows zlevel');
+        }
+        const ctx = node.closest('canvas').getContext('2d');
+        const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const transition = node.animate([{backgroundColor:'#f00'}, {backgroundColor:'#00f'}],
+            {duration:1000, fill:'both'});
+        transition.pause();
+        transition.currentTime = 500;
+        await frame();
+        const mid = ctx.getImageData(13, 23, 1, 1).data;
+        check(mid[0] > 90 && mid[2] > 90, 'CSS animation midpoint');
+        transition.finish();
+        await frame();
+        check(ctx.getImageData(13, 23, 1, 1).data[2] === 255, 'CSS animation final frame');
+    } finally {
+        zr.dispose();
+    }
+    check(!node.isConnected && !root.querySelector('[drawable]'), 'live node disposal');
+}
+
 async function resizeRegression(root) {
     const zr = zrender.init(root, {devicePixelRatio: 1, useDirtyRect: true});
     const node = document.createElement('div');

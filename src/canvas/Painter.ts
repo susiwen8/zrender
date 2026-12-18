@@ -216,12 +216,26 @@ interface CanvasPainterInternal {
 export default class CanvasPainter implements PainterBase {
     private _htmlText: HTMLTextManager;
 
+    // Ordinary Canvas charts never allocate a DOM manager.
+    drawHTMLText(ctx: CanvasRenderingContext2D, el: HTMLText, dpr: number) {
+        if (!this._htmlText) {
+            const opt = this._opts.htmlText;
+            this._htmlText = new HTMLTextManager(!opt || opt.interactive !== false);
+        }
+        return this._htmlText.draw(ctx, el, dpr);
+    }
+
+    hasInteractiveHTMLText() {
+        const opt = this._opts.htmlText;
+        return !!this._htmlText && (!opt || opt.interactive !== false) && this._htmlText.isActive();
+    }
+
     hasPendingHTMLText() {
-        return this._htmlText.isPending();
+        return !!this._htmlText && this._htmlText.isPending();
     }
 
     whenHTMLTextReady(timeout = 2500) {
-        return this._htmlText.whenReady(timeout);
+        return this._htmlText ? this._htmlText.whenReady(timeout) : Promise.resolve(true);
     }
 
 
@@ -283,7 +297,6 @@ export default class CanvasPainter implements PainterBase {
 
         this._opts = opts = util.extend({}, opts || {}) as CanvasPainterOption;
 
-        this._htmlText = new HTMLTextManager(!opts.htmlText || opts.htmlText.interactive !== false);
         const dpr = this.dpr = getDPR(opts);
 
         this._singleCanvas = singleCanvas;
@@ -379,13 +392,13 @@ export default class CanvasPainter implements PainterBase {
         }
 
         const list = this.storage.getDisplayList(true);
-        this._htmlText.sync(list, this._width, this._height);
+        this._htmlText && this._htmlText.sync(list, this._width, this._height);
         this._updateLayerStatus(list, opt.paintAll);
 
         this._redrawId = Math.random();
         const prevList = this._prevDisplayList;
         this._paintList(list, prevList, this._redrawId);
-        this._htmlText.settle();
+        this._htmlText && this._htmlText.settle();
 
         // Paint custom layers
         const bgColor = this._backgroundColor;
@@ -395,7 +408,7 @@ export default class CanvasPainter implements PainterBase {
             }
         }, EACH_LAYER_NOT_BUILTIN);
 
-        if (this._opts.useDirtyRect || this._opts.htmlText) {
+        if (this._opts.useDirtyRect || (this._htmlText && this._opts.htmlText)) {
             this._prevDisplayList = list.slice();
         }
 
@@ -555,7 +568,7 @@ export default class CanvasPainter implements PainterBase {
                 const first = painter._i.layerStack[0];
                 const hasBackground = painter._backgroundColor
                     && first.zl === layer.zlevel && first.zl2 === layer.zlevel2;
-                if (count && count === layer.__htmlCount && painter._opts.htmlText.cache
+                if (painter._htmlText && count && count === layer.__htmlCount && painter._opts.htmlText.cache
                     && !layer.motionBlur && !layer.clearColor && !layer.__firstTimePaint
                     && !hasBackground
                     && painter._htmlText.translate(layer, list, prevList, bounds.startIdx, bounds.endIdx)) {
@@ -573,7 +586,7 @@ export default class CanvasPainter implements PainterBase {
                 if (!dirtyRect) {
                     layer.__firstTimePaint = false;
                 }
-                if (count && painter._opts.htmlText.cache === 'bitmap' && !layer.motionBlur
+                if (painter._htmlText && count && painter._opts.htmlText.cache === 'bitmap' && !layer.motionBlur
                     && painter._htmlText.prepareAtlas(layer.ctx, list, bounds.startIdx, bounds.endIdx, layer.dpr)) {
                     dirtyRect = false;
                 }
@@ -674,7 +687,7 @@ export default class CanvasPainter implements PainterBase {
             prevEl: null,
             viewWidth: this._width,
             viewHeight: this._height,
-            htmlText: this._htmlText,
+            htmlPainter: this,
             dpr,
             beforeBrushParam: {contentRetained, dpr}
         };
@@ -1240,7 +1253,7 @@ export default class CanvasPainter implements PainterBase {
     }
 
     clear() {
-        this._htmlText.clear();
+        this._htmlText && this._htmlText.clear();
         this._prevDisplayList = [];
         eachLayer(this._i, function (layer) {
             if (layer.zlevel2 === ZLEVEL2_HTML) {
@@ -1358,7 +1371,7 @@ export default class CanvasPainter implements PainterBase {
 
         const anythingChanged = this._width !== wNum || this._height !== hNum || devicePixelRatio !== this.dpr;
 
-        if (devicePixelRatio !== this.dpr && opts.htmlText && opts.htmlText.cache === 'bitmap') {
+        if (this._htmlText && devicePixelRatio !== this.dpr && opts.htmlText && opts.htmlText.cache === 'bitmap') {
             this._htmlText.invalidateAtlases();
         }
 
@@ -1398,7 +1411,7 @@ export default class CanvasPainter implements PainterBase {
     }
 
     dispose() {
-        this._htmlText.clear();
+        this._htmlText && this._htmlText.clear();
         this.root.innerHTML = '';
 
         this.root =
@@ -1428,7 +1441,7 @@ export default class CanvasPainter implements PainterBase {
 
         // A drawable cannot be replayed into the offscreen export canvas.
         // Composite existing layers at their source resolution instead.
-        if (opts.pixelRatio <= this.dpr || this._htmlText.isActive()) {
+        if (opts.pixelRatio <= this.dpr || (this._htmlText && this._htmlText.isActive())) {
             this.refresh();
 
             const width = imageLayer.dom.width;

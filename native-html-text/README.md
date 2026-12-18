@@ -33,7 +33,7 @@ Use fixed width and height in CSS pixels when possible. Missing dimensions are m
 
 ## Scope
 
-- The readiness promise covers the current attached labels, not future animations, CSS changes or asynchronous assets. True also covers a completed fallback with no DOM nodes. Timeout, failed native drawing or disposal during a pending draw returns false.
+- The readiness promise covers attached labels. If the document is loading fonts when the frame settles, it also waits for the next paint after font loading. Future animations, CSS changes and image loads are outside that frame. True also covers a completed fallback with no DOM nodes. Timeout, failed native drawing or disposal during a pending draw returns false.
 - The first frame can show fallback text. SVG, SSR and detached or virtual canvas targets use text. HTML is mounted only on connected physical Canvas 2D layers.
 - High-DPI export of a scene with HTML uses existing layers. Choose the intended devicePixelRatio during initialization. Extra export pixels upscale the existing scene.
 - Browser DOM hit testing can be intercepted by a canvas above the label. Put interactive labels on the top layer. Hover-layer cloning, progressive rendering and global collision avoidance are outside this prototype.

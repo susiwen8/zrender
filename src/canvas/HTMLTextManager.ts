@@ -39,6 +39,36 @@ interface Entry {
  */
 export default class HTMLTextManager {
     private _frame = 0;
+    private _waitingFonts: FontFaceSet;
+    // The browser paints CSS animation frames itself. Only wait for a font
+    // load when a caller explicitly requests a settled frame for export.
+    private _fontsDone = () => {
+        this._stopFontWait();
+        for (const id in this._entries) {
+            if (hasOwn(this._entries, id)) {
+                const item = this._entries[id];
+                if (item.ready && (item.canvas as any).requestPaint) {
+                    item.ready = false;
+                    item.repaint = true;
+                    this._awaitingPaint++;
+                }
+            }
+        }
+        for (const canvas of this._layers) {
+            if ((canvas as any).requestPaint) {
+                (canvas as any).requestPaint();
+            }
+        }
+        this.settle();
+    };
+
+    private _stopFontWait() {
+        if (this._waitingFonts) {
+            this._waitingFonts.removeEventListener('loadingdone', this._fontsDone);
+            this._waitingFonts = null;
+        }
+    }
+
     private _awaitingPaint = 0;
     private _pending: HTMLCanvasElement[] = [];
     private _entries: {[id: number]: Entry} = {};
@@ -160,6 +190,9 @@ export default class HTMLTextManager {
             }
         }
         this._layers = used;
+        if (!used.length) {
+            this._stopFontWait();
+        }
     }
 
     // Atlas tiles are physical pixels. Rebuild them at the new DPR on the next brush.
@@ -294,12 +327,18 @@ export default class HTMLTextManager {
         }
         const rect = el.getBoundingRect();
         let item = this._entries[el.id];
-        if (item && (item.canvas !== canvas || item.node !== node)) {
+        // moveBefore keeps focus, selection and form state when zlevel changes.
+        // Transfer only a box owned by this painter, never an external node.
+        const transfer = item && item.canvas !== canvas && item.node === node
+            && item.box.parentNode === item.canvas && item.box.isConnected
+            && typeof (canvas as any).moveBefore === 'function'
+            && (!canvas.hasAttribute('content') || canvas.getAttribute('content') === 'drawable');
+        if (item && !transfer && (item.canvas !== canvas || item.node !== node)) {
             this._remove(item);
             item = null;
         }
-        if (!item) {
-            if (node.parentNode || node.ownerDocument !== canvas.ownerDocument) {
+        if (!item || transfer) {
+            if ((!transfer && node.parentNode) || node.ownerDocument !== canvas.ownerDocument) {
                 return false;
             }
             if (this._layers.indexOf(canvas) < 0) {
@@ -313,6 +352,23 @@ export default class HTMLTextManager {
                 canvas.addEventListener('paint', this._onPaint);
                 this._layers.push(canvas);
             }
+        }
+        if (transfer) {
+            (canvas as any).moveBefore(item.box, null);
+            if (item.ready) {
+                this._awaitingPaint++;
+            }
+            item.canvas = canvas;
+            item.tile = null;
+            item.ready = item.painted = item.repaint = false;
+            if (this._interactive) {
+                item.box.style.pointerEvents = canvas.hasAttribute('data-zr-html-layer') ? 'auto' : '';
+            }
+            if ((canvas as any).requestPaint) {
+                (canvas as any).requestPaint();
+            }
+        }
+        if (!item) {
             const box = node.ownerDocument.createElement('div');
             box.setAttribute('drawable', '');
             box.style.cssText = 'position:absolute;left:0;top:0;display:grid;padding:0;margin:0;'
@@ -417,7 +473,18 @@ export default class HTMLTextManager {
                 return;
             }
         }
-        this._waiters.splice(0).forEach(resolve => resolve(ok));
+        const fonts = this._layers.length && this._layers[0].ownerDocument.fonts;
+        if (ok && fonts && fonts.status === 'loading' && fonts.addEventListener) {
+            if (!this._waitingFonts) {
+                this._waitingFonts = fonts;
+                fonts.addEventListener('loadingdone', this._fontsDone);
+            }
+            return;
+        }
+        if (!this._waitingFonts || !ok) {
+            this._stopFontWait();
+            this._waiters.splice(0).forEach(resolve => resolve(ok));
+        }
     }
 
     whenReady(timeout: number): Promise<boolean> {
@@ -430,6 +497,9 @@ export default class HTMLTextManager {
                 const index = this._waiters.indexOf(done);
                 if (index >= 0) {
                     this._waiters.splice(index, 1);
+                }
+                if (!this._waiters.length) {
+                    this._stopFontWait();
                 }
                 done(false);
             }, timeout);

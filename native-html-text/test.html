@@ -72,6 +72,7 @@ async function suite() {
         for (const dpr of [1,1.5,2,3]) await geometryRegression(root,dpr);
         await animationRegression(root);
         await resizeRegression(root);
+        await liveRegression(root);
         await visualOnlyRegression(root);
         for (const cache of ['layer', 'bitmap']) {
             for (const dpr of [1, 1.5, 2, 3]) await optimizedRegression(root, dpr, cache);

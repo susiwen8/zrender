@@ -1,9 +1,10 @@
-/* global Set */
+/* global Set, FontFaceSet */
 import { hasOwn } from '../core/util';
 import type Layer from './Layer';
 import { REDRAW_BIT } from '../graphic/constants';
 import HTMLText from '../graphic/HTMLText';
 import Displayable from '../graphic/Displayable';
+import IncrementalDisplayable from '../graphic/IncrementalDisplayable';
 
 interface Tile {
     image: HTMLCanvasElement
@@ -38,6 +39,8 @@ interface Entry {
  * canvas that laid out the node, inside the ordinary sorted brush pass.
  */
 export default class HTMLTextManager {
+    painting = false;
+    private _deferred: HTMLText;
     private _frame = 0;
     private _waitingFonts: FontFaceSet;
     // The browser paints CSS animation frames itself. Only wait for a font
@@ -110,17 +113,25 @@ export default class HTMLTextManager {
                     item.el.dirtyStyle(true);
                     const parent = item.el.parent as unknown as Displayable;
                     if (parent && parent.type === 'text') {
-                        parent.dirtyStyle();
+                        parent.dirtyStyle(this.painting);
                     }
                 }
                 item.repaint = false;
                 item.ready = true;
                 item.failed = false;
-                item.el.markRedraw();
+                if (this.painting) {
+                    // Restarting a long incremental pass on each initial DOM
+                    // paint can starve its tail. Replay once the pass ends.
+                    item.el.__dirty |= REDRAW_BIT;
+                    this._deferred = item.el;
+                }
+                else {
+                    item.el.markRedraw();
+                }
                 dirty = item.el;
             }
         }
-        if (dirty && dirty.__zr) {
+        if (!this.painting && dirty && dirty.__zr) {
             // Redraw in z order, respecting the current transforms and clip paths.
             dirty.__zr.flush();
         }
@@ -147,27 +158,37 @@ export default class HTMLTextManager {
         delete this._entries[item.el.id];
     }
 
-    sync(list: Displayable[], width?: number, height?: number) {
-        if (!this.isActive()) {
-            return;
-        }
-        const frame = ++this._frame;
+    private _retain(list: Displayable[], width: number, height: number) {
         for (let i = 0; i < list.length; i++) {
             const el = list[i];
             if (el instanceof HTMLText) {
                 const entry = this._entries[el.id];
                 if (entry && el.shouldBePainted(width, height, true, true)) {
-                    entry.frame = frame;
+                    entry.frame = this._frame;
                 }
             }
+            else if (el instanceof IncrementalDisplayable && el.getTextDisplayList()
+                && el.shouldBePainted(width, height, true, true)) {
+                this._retain(el.getTextDisplayList(), width, height);
+            }
         }
+    }
+
+    sync(list: Displayable[], width?: number, height?: number) {
+        if (!this.isActive()) {
+            return;
+        }
+        const frame = ++this._frame;
+        this._retain(list, width, height);
         const used: HTMLCanvasElement[] = [];
         for (const id in this._entries) {
             if (!hasOwn(this._entries, id)) {
                 continue;
             }
             const item = this._entries[id];
-            if (item.frame !== frame || item.el.style.html !== item.node) {
+            if (item.frame !== frame || item.el.style.html !== item.node
+                || !item.canvas.isConnected || item.node.parentNode !== item.box
+                || item.box.parentNode !== item.canvas) {
                 this._remove(item);
             }
             else if (used.indexOf(item.canvas) < 0) {
@@ -457,6 +478,14 @@ export default class HTMLTextManager {
     }
 
     settle() {
+        if (this.painting) {
+            return;
+        }
+        if (this._deferred) {
+            const el = this._deferred;
+            this._deferred = null;
+            el.markRedraw();
+        }
         if (!this._waiters.length) {
             return;
         }
@@ -509,6 +538,8 @@ export default class HTMLTextManager {
     }
 
     clear() {
+        this.painting = false;
+        this._deferred = null;
         this.sync([]);
         this._waiters.splice(0).forEach(resolve => resolve(false));
     }

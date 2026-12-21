@@ -339,3 +339,75 @@ async function resizeRegression(root) {
         zr.dispose();
     }
 }
+
+async function incrementalRegression(root) {
+    const zr = zrender.init(root, {devicePixelRatio: 1});
+    function make(x, color, Type = zrender.HTMLText) {
+        const node = document.createElement('div');
+        node.style.cssText = 'width:40px;height:24px;background:' + color;
+        return new Type({x, y: 20, style: {html: node, width: 40, height: 24, text: 'Text', fill: '#222'}});
+    }
+    const first = make(10, 'red');
+    const second = make(70, 'blue', zrender.Text);
+    const batch = new zrender.IncrementalDisplayable();
+    const block = new zrender.Rect({shape: {x: 145, y: 20, width: 35, height: 24}, style: {fill: '#0f0'}});
+    try {
+        batch.addDisplayables([block, first]);
+        zr.add(batch);
+        check(await zr.whenHTMLTextReady(), 'incremental first chunk');
+        const ctx = root.querySelector('canvas').getContext('2d');
+        const pixel = x => ctx.getImageData(x, 26, 1, 1).data.join();
+        if (!zrender.supportsHTMLText()) {
+            check(!first.style.html.isConnected && ctx.getImageData(10, 10, 42, 36).data.some(v => v),
+                'incremental fallback text');
+            return;
+        }
+        const wrapper = first.style.html.parentElement;
+        batch.addDisplayable(second);
+        check(await zr.whenHTMLTextReady() && first.style.html.parentElement === wrapper
+            && pixel(16) === '255,0,0,255' && pixel(76) === '0,0,255,255'
+            && pixel(150) === '0,255,0,255', 'incremental append preserves earlier pixels and nodes');
+        first.style.html.style.background = '#ff0';
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        check(pixel(16) === '255,255,0,255' && pixel(76) === '0,0,255,255',
+            'incremental live DOM replays retained prefix');
+        second.hide();
+        zr.flush();
+        check(!second.style.html.isConnected && pixel(76) === '0,0,0,0', 'incremental hide tail');
+        second.show();
+        first.attr('x', 210);
+        check(await zr.whenHTMLTextReady() && pixel(16) === '0,0,0,0'
+            && pixel(216) === '255,255,0,255' && pixel(76) === '0,0,255,255', 'incremental show and move');
+        const temporary = make(280, 'red');
+        batch.addDisplayable(temporary, true);
+        zr.flush();
+        check(!temporary.style.html.isConnected && !zr.painter.hasPendingHTMLText(), 'temporary text has no DOM');
+        batch.clearDisplaybles();
+        zr.flush();
+        check(!root.querySelector('[drawable]') && !ctx.getImageData(0, 0, 400, 90).data.some(v => v),
+            'incremental clear removes DOM and pixels');
+        zr.remove(batch);
+        // Guarantee one element per time slice without a wall-clock busy loop.
+        let time = Date.now();
+        zrender.setPlatformAPI({getTime: () => (time += 20)});
+        const head = make(10, 'red');
+        const tail = make(70, 'blue', zrender.Text);
+        head.incremental = tail.incremental = batch.incremental;
+        zr.add(head);
+        zr.add(tail);
+        batch.addDisplayable(make(145, 'lime'));
+        zr.add(batch);
+        check(await zr.whenHTMLTextReady() && pixel(16) === '255,0,0,255' && pixel(76) === '0,0,255,255'
+            && pixel(150) === '0,255,0,255', 'incremental readiness includes later slices');
+        head.style.html.style.background = '#ff0';
+        head.setStyle('htmlRevision', 1);
+        check(await zr.whenHTMLTextReady() && pixel(16) === '255,255,0,255'
+            && pixel(150) === '0,255,0,255', 'incremental replay includes later slices');
+        zr.clear();
+        check(!root.querySelector('[drawable]'), 'incremental teardown');
+    }
+    finally {
+        zrender.setPlatformAPI({getTime: Date.now});
+        zr.dispose();
+    }
+}

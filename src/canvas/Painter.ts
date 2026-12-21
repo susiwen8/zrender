@@ -216,13 +216,19 @@ interface CanvasPainterInternal {
 export default class CanvasPainter implements PainterBase {
     private _htmlText: HTMLTextManager;
 
+    private _painting = false;
+
     // Ordinary Canvas charts never allocate a DOM manager.
-    drawHTMLText(ctx: CanvasRenderingContext2D, el: HTMLText, dpr: number) {
+    private _ensureHTMLText() {
         if (!this._htmlText) {
             const opt = this._opts.htmlText;
             this._htmlText = new HTMLTextManager(!opt || opt.interactive !== false);
         }
-        return this._htmlText.draw(ctx, el, dpr);
+        return this._htmlText;
+    }
+
+    drawHTMLText(ctx: CanvasRenderingContext2D, el: HTMLText, dpr: number) {
+        return this._ensureHTMLText().draw(ctx, el, dpr);
     }
 
     hasInteractiveHTMLText() {
@@ -235,6 +241,10 @@ export default class CanvasPainter implements PainterBase {
     }
 
     whenHTMLTextReady(timeout = 2500) {
+        // The first HTML leaf may occur in a later slice.
+        if (this._painting) {
+            this._ensureHTMLText().painting = true;
+        }
         return this._htmlText ? this._htmlText.whenReady(timeout) : Promise.resolve(true);
     }
 
@@ -398,7 +408,6 @@ export default class CanvasPainter implements PainterBase {
         this._redrawId = Math.random();
         const prevList = this._prevDisplayList;
         this._paintList(list, prevList, this._redrawId);
-        this._htmlText && this._htmlText.settle();
 
         // Paint custom layers
         const bgColor = this._backgroundColor;
@@ -503,6 +512,10 @@ export default class CanvasPainter implements PainterBase {
         }
 
         const finished = this._doPaintList(list, prevList);
+        this._painting = !finished;
+        if (this._htmlText) {
+            this._htmlText.painting = !finished;
+        }
 
         if (this._needsManuallyCompositing) {
             this._compositeManually();
@@ -522,6 +535,7 @@ export default class CanvasPainter implements PainterBase {
             // finished. Therefore we do NOT paint hover layer per frame following _doPaintList,
             // instead, we simply repaint it once after finished.
             this._paintHoverList(list);
+            this._htmlText && this._htmlText.settle();
         }
     }
 
@@ -599,6 +613,9 @@ export default class CanvasPainter implements PainterBase {
 
             if (layer.__dirty) { // Perform layer clear.
                 contentRetained = false;
+                if (isIncrementalLayer(layer)) {
+                    layer.__incrementalPass = {};
+                }
                 layer.__dirty = false;
                 const clearColor = (layer.zlevel === firstLayerKey.zl && layer.zlevel2 === firstLayerKey.zl2)
                     ? painter._backgroundColor : null;
@@ -670,7 +687,7 @@ export default class CanvasPainter implements PainterBase {
             ctx.restore();
         }
 
-        return layerCursor.drawIdx >= layerCursor.endIdx;
+        return layerCursor.notClearIdx < 0 && layerCursor.drawIdx >= layerCursor.endIdx;
     }
 
     private _paintPerCursorInRect(
@@ -688,6 +705,7 @@ export default class CanvasPainter implements PainterBase {
             viewWidth: this._width,
             viewHeight: this._height,
             htmlPainter: this,
+            incrementalPass: layer.__incrementalPass,
             dpr,
             beforeBrushParam: {contentRetained, dpr}
         };
@@ -751,6 +769,8 @@ export default class CanvasPainter implements PainterBase {
         }
         brushLoopFinalize(ctx, scope);
 
+        // A retained prefix must not consume every subsequent time slice.
+        layerCursor.notClearIdx = idx < drawIdxBegin ? idx : -1;
         layerCursor.drawIdx = Math.max(idx, drawIdxBegin); // `idx` may < `drawIdxBegin` due to `notClearIdx`.
     }
 
@@ -1193,7 +1213,7 @@ export default class CanvasPainter implements PainterBase {
                     currLayer.__htmlDirty++;
                 }
                 if (!elIncremental // Always dirty the entire normal layer if any dirty occurs.
-                    || (!el.notClear && idx < currCursor.drawIdx)
+                    || ((!el.notClear || el instanceof HTMLText) && idx < currCursor.drawIdx)
                 ) {
                     currLayer.__dirty = true;
                 }
@@ -1253,6 +1273,8 @@ export default class CanvasPainter implements PainterBase {
     }
 
     clear() {
+        this._redrawId = null;
+        this._painting = false;
         this._htmlText && this._htmlText.clear();
         this._prevDisplayList = [];
         eachLayer(this._i, function (layer) {
@@ -1411,6 +1433,7 @@ export default class CanvasPainter implements PainterBase {
     }
 
     dispose() {
+        this._redrawId = null;
         this._htmlText && this._htmlText.clear();
         this.root.innerHTML = '';
 

@@ -196,6 +196,9 @@ export default class Layer extends Eventful {
         this.__prevIdx = getStartEndFromCursor(this);
     }
 
+    // All slices after a layer clear share this token, even across frames.
+    __incrementalPass: object
+
     // Counts for choosing between sparse and full updates on an isolated HTML layer.
     __htmlDirty = 0
     __htmlCount = 0

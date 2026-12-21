@@ -66,6 +66,7 @@ async function test() {
 }
 async function suite() {
     await test();
+    await incrementalRegression(document.getElementById("view"));
     dirtyRectRegression(document.getElementById('view'));
     if (zrender.supportsHTMLText()) {
         const root = document.getElementById('view');
